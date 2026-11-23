@@ -1,7 +1,14 @@
-export type Platform = 'viber' | 'telegram';
+export type Platform = 'viber' | 'telegram' | 'facebook';
 export type BotStatus = 'connected' | 'disconnected' | 'error' | 'awaiting_config';
 export type WebhookStatus = 'active' | 'pending' | 'error' | 'polling' | 'unset';
 export type SyncMode = 'webhook' | 'polling';
+export type BotHealthStatus =
+  | 'connected'
+  | 'disconnected'
+  | 'api_error'
+  | 'invalid_token'
+  | 'webhook_error'
+  | 'permission_error';
 
 export interface BotPermissions {
   allowBroadcast: boolean;
@@ -25,6 +32,14 @@ export interface BotRecord {
   syncMode?: SyncMode;
   lastSyncAt?: string;
   lastError?: string;
+  healthStatus?: BotHealthStatus;
+  lastCheckedAt?: string;
+  healthErrorDetails?: string;
+  avatarUrl?: string;
+  pageCategory?: string;
+  oauthConnectedAt?: string;
+  grantedScopes?: string[];
+  webhookSubscribed?: boolean;
   permissions?: BotPermissions;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -43,6 +58,7 @@ export interface CustomerRecord {
   isSubscribed: boolean;
   lastMessageText?: string;
   lastMessageAt?: string;
+  lastIncomingAt?: string;
   unreadCount: number;
   firstContactAt?: string;
   createdAt?: unknown;
@@ -76,6 +92,19 @@ export interface MessageRecord {
 
 export type BroadcastStatus = 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
 
+export type BroadcastMessagingTag =
+  | 'RESPONSE'
+  | 'CONFIRMED_EVENT_UPDATE'
+  | 'POST_PURCHASE_UPDATE'
+  | 'ACCOUNT_UPDATE';
+
+export interface BroadcastDeliveryReportItem {
+  customerId: string;
+  displayName: string;
+  status: 'sent' | 'failed';
+  error?: string;
+}
+
 export interface BroadcastRecord {
   id: string;
   ownerUid: string;
@@ -83,12 +112,14 @@ export interface BroadcastRecord {
   botId: string;
   platform: Platform | 'multi';
   messageType: MessageType;
+  messagingTag?: BroadcastMessagingTag;
   text?: string;
   mediaUrl?: string;
   dedupeKey?: string;
   totalTargets: number;
   successCount: number;
   failedCount: number;
+  deliveryReport?: BroadcastDeliveryReportItem[];
   status: BroadcastStatus;
   startedAt?: string;
   completedAt?: string;
@@ -155,6 +186,7 @@ export interface AppSettingsRecord {
   volume: number;
   viberTone: 'royal_chime' | 'crimson_bell' | 'crystal_ping';
   telegramTone: 'gold_pulse' | 'velvet_chord' | 'sharp_alert';
+  facebookTone?: 'messenger_pop' | 'royal_duo' | 'amber_chime';
   browserNotificationsEnabled: boolean;
   platformName: string;
   defaultWebhookBaseUrl: string;
@@ -166,12 +198,308 @@ export interface AppSettingsRecord {
 export interface ErrorLogRecord {
   id: string;
   ownerUid: string;
-  source: 'viber_api' | 'telegram_api' | 'webhook' | 'broadcast' | 'flow' | 'database' | 'system';
+  source:
+    | 'viber_api'
+    | 'telegram_api'
+    | 'facebook_api'
+    | 'webhook'
+    | 'broadcast'
+    | 'flow'
+    | 'database'
+    | 'system';
   botId?: string;
   severity: 'info' | 'warning' | 'error';
   message: string;
   details?: string;
   createdAt?: unknown;
+}
+
+export type UserRole = 'super_admin' | 'admin' | 'user';
+
+export interface UserProfileRecord {
+  uid: string;
+  email: string;
+  displayName?: string;
+  photoURL?: string;
+  role: UserRole;
+  planName?: string;
+  planStartDate?: string;
+  expiresAt: string;
+  isLifetime: boolean;
+  maxBots?: number;
+  maxViberBots?: number;
+  maxTelegramBots?: number;
+  maxFacebookPages?: number;
+  lastPaymentStatus?: 'none' | 'pending' | 'approved' | 'rejected';
+  sessionRevokedAfter?: string;
+  note?: string;
+  lastLoginAt?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PreassignedUserRecord {
+  id: string;
+  email: string;
+  planName: string;
+  durationDays: number;
+  expiresAt: string;
+  isLifetime: boolean;
+  maxBots?: number;
+  maxViberBots?: number;
+  maxTelegramBots?: number;
+  maxFacebookPages?: number;
+  note?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PricingPlanItem {
+  id: string;
+  name: string;
+  priceText: string;
+  priceAmount?: number;
+  durationDays: number;
+  maxBots?: number;
+  maxViberBots?: number;
+  maxTelegramBots?: number;
+  maxFacebookPages?: number;
+  badge?: string;
+  features: string;
+}
+
+export interface PricingConfigRecord {
+  id: string;
+  headline: string;
+  caption: string;
+  currency?: string;
+  contactText?: string;
+  defaultTrialDays?: number;
+  plans: PricingPlanItem[];
+  updatedAt?: unknown;
+}
+
+export interface BankAccountRecord {
+  id: string;
+  bankName: string;
+  logoUrl?: string;
+  accountName: string;
+  accountNumber: string;
+  caption?: string;
+  instructions?: string;
+  subscriptionLevel: string;
+  price: number;
+  priceText?: string;
+  isActive: boolean;
+  sortOrder?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type PaymentRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface PaymentRequestRecord {
+  id: string;
+  uid: string;
+  userEmail: string;
+  accountId: string;
+  amount: number;
+  currency?: string;
+  bankId?: string;
+  bankType: string;
+  transactionId: string;
+  screenshotUrl: string;
+  subscriptionLevelId?: string;
+  subscriptionLevel: string;
+  durationDays?: number;
+  maxViberBots?: number;
+  maxTelegramBots?: number;
+  maxFacebookPages?: number;
+  status: PaymentRequestStatus;
+  adminNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAtIso?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type ContactPlatform = 'viber' | 'telegram' | 'phone' | 'other';
+
+export interface AdminContactRecord {
+  id: string;
+  platform: ContactPlatform;
+  contactName: string;
+  value: string;
+  description?: string;
+  isActive: boolean;
+  sortOrder?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type MaintenanceButtonAction =
+  | 'link'
+  | 'reload'
+  | 'contact_viber'
+  | 'contact_telegram'
+  | 'none';
+
+export interface MaintenanceConfigRecord {
+  id: string;
+  enabled: boolean;
+  mainCaption: string;
+  subtitle: string;
+  description: string;
+  logoUrl?: string;
+  buttonText: string;
+  buttonLink?: string;
+  buttonColor: string;
+  buttonAction: MaintenanceButtonAction;
+  backgroundColor: string;
+  backgroundImageUrl?: string;
+  textColor: string;
+  viberContact?: string;
+  telegramContact?: string;
+  startTime?: string;
+  expectedEndTime?: string;
+  updatedBy?: string;
+  updatedAtIso?: string;
+  updatedAt?: unknown;
+}
+
+export type SecurityEventType =
+  | 'login_success'
+  | 'login_failed'
+  | 'suspicious_activity'
+  | 'unauthorized_access'
+  | 'api_error'
+  | 'rate_limited'
+  | 'session_revoked'
+  | 'maintenance_blocked';
+
+export interface SecurityEventRecord {
+  id: string;
+  type: SecurityEventType;
+  severity: 'info' | 'warning' | 'critical';
+  uid?: string;
+  email?: string;
+  ipAddress?: string;
+  userAgent?: string;
+  route?: string;
+  message: string;
+  details?: string;
+  createdAtIso: string;
+  createdAt?: unknown;
+}
+
+export interface UserSessionRecord {
+  id: string;
+  uid: string;
+  email: string;
+  displayName?: string;
+  ipAddress?: string;
+  userAgent?: string;
+  isRevoked: boolean;
+  revokedAt?: string;
+  revokedBy?: string;
+  lastSeenAt: string;
+  createdAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AdminAuditLogRecord {
+  id: string;
+  actorUid: string;
+  actorEmail: string;
+  action: string;
+  targetType:
+    | 'user'
+    | 'payment'
+    | 'bank'
+    | 'subscription'
+    | 'contact'
+    | 'bot_health'
+    | 'security'
+    | 'maintenance'
+    | 'system';
+  targetId?: string;
+  summary: string;
+  createdAtIso: string;
+  createdAt?: unknown;
+}
+
+export interface AdminTechnicalBotView {
+  id: string;
+  ownerUid: string;
+  ownerEmail?: string;
+  name: string;
+  platform: Platform;
+  status: BotStatus;
+  tokenMasked?: string;
+  botUsername?: string;
+  botPlatformId?: string;
+  webhookUrl?: string;
+  webhookStatus?: WebhookStatus;
+  syncMode?: SyncMode;
+  lastSyncAt?: string;
+  lastError?: string;
+  healthStatus?: BotHealthStatus;
+  lastCheckedAt?: string;
+  healthErrorDetails?: string;
+}
+
+export type MediaAssetPurpose =
+  | 'payment_screenshot'
+  | 'bank_logo'
+  | 'maintenance_logo'
+  | 'maintenance_bg';
+
+export interface BotTechnicalHealthReport {
+  botId: string;
+  healthStatus: BotHealthStatus;
+  lastCheckedAt: string;
+  errorDetails: string;
+  webhookUrl?: string;
+  pendingUpdateCount?: number;
+}
+
+export interface FacebookAccountProfile {
+  fbUserId: string;
+  name: string;
+  avatarUrl?: string;
+  connectedAt: string;
+  lastSyncedAt?: string;
+  grantedScopes: string[];
+  missingScopes: string[];
+}
+
+export interface FacebookPageCandidate {
+  pageId: string;
+  name: string;
+  category?: string;
+  avatarUrl?: string;
+  tasks: string[];
+  hasMessagingPermission: boolean;
+  isConnected: boolean;
+  botId?: string;
+  botStatus?: BotStatus;
+  webhookSubscribed?: boolean;
+  lastError?: string;
+}
+
+export interface FacebookConnectionStatus {
+  metaConfigured: boolean;
+  missingEnvVars: string[];
+  graphVersion: string;
+  webhookUrl: string;
+  verifyToken: string;
+  oauthRedirectUri: string;
+  accountConnected: boolean;
+  account: FacebookAccountProfile | null;
+  pages: FacebookPageCandidate[];
+  requiredScopes: string[];
 }
 
 export type NavSection =
@@ -182,5 +510,7 @@ export type NavSection =
   | 'channels'
   | 'flows'
   | 'customers'
+  | 'billing'
   | 'notifications'
-  | 'settings';
+  | 'settings'
+  | 'admin';

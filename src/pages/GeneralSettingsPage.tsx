@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { testConnection } from '../lib/firebase';
-import { parseApiJson } from '../lib/apiClient';
+import { getApiBaseUrl, parseApiJson, resolveApiUrl } from '../lib/apiClient';
 
 interface HealthStatus {
   ok: boolean;
@@ -51,7 +51,7 @@ export const GeneralSettingsPage: React.FC = () => {
 
   useEffect(() => {
     setPlatformName(settings.platformName);
-    setWebhookBaseUrl(settings.defaultWebhookBaseUrl || window.location.origin);
+    setWebhookBaseUrl(settings.defaultWebhookBaseUrl || getApiBaseUrl() || window.location.origin);
     setRateLimitMs(settings.broadcastRateLimitMs);
     setRequireConfirm(settings.broadcastRequireConfirm);
   }, [settings]);
@@ -60,7 +60,7 @@ export const GeneralSettingsPage: React.FC = () => {
     setCheckingHealth(true);
     try {
       const [apiRes, firestoreOk] = await Promise.all([
-        fetch('/api/health').then((r) => parseApiJson<HealthStatus>(r)),
+        fetch(resolveApiUrl('/api/health')).then((r) => parseApiJson<HealthStatus>(r)),
         testConnection(),
       ]);
       setHealth(apiRes);
@@ -83,7 +83,7 @@ export const GeneralSettingsPage: React.FC = () => {
     setNotice(null);
     await saveSettings({
       platformName: platformName.trim() || 'FOREVER BOT',
-      defaultWebhookBaseUrl: webhookBaseUrl.trim() || window.location.origin,
+      defaultWebhookBaseUrl: webhookBaseUrl.trim() || getApiBaseUrl() || window.location.origin,
       broadcastRateLimitMs: Number(rateLimitMs) || 180,
       broadcastRequireConfirm: requireConfirm,
     });

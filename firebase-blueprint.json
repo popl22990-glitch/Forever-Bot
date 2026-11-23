@@ -14,25 +14,268 @@
       },
       "required": ["uid", "email", "role", "createdAt", "updatedAt"]
     },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered FOREVER BOT workspace account with admin-controlled expiration date and bot quotas.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1024 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "user"] },
+        "planName": { "type": "string", "maxLength": 80 },
+        "planStartDate": { "type": "string", "maxLength": 64 },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "isLifetime": { "type": "boolean" },
+        "maxBots": { "type": "integer" },
+        "maxViberBots": { "type": "integer" },
+        "maxTelegramBots": { "type": "integer" },
+        "maxFacebookPages": { "type": "integer" },
+        "lastPaymentStatus": { "type": "string", "enum": ["none", "pending", "approved", "rejected"] },
+        "sessionRevokedAfter": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 500 },
+        "lastLoginAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "isLifetime", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "PreassignedUser": {
+      "title": "PreassignedUser",
+      "description": "Admin pre-assigned subscription expiration days by email before first login.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "planName": { "type": "string", "maxLength": 80 },
+        "durationDays": { "type": "integer" },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "isLifetime": { "type": "boolean" },
+        "maxBots": { "type": "integer" },
+        "maxViberBots": { "type": "integer" },
+        "maxTelegramBots": { "type": "integer" },
+        "maxFacebookPages": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "planName", "durationDays", "expiresAt", "isLifetime", "createdAt", "updatedAt"]
+    },
+    "PricingConfig": {
+      "title": "PricingConfig",
+      "description": "Publicly visible FOREVER BOT pricing plans, price text, and promotional caption.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "headline": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "caption": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "currency": { "type": "string", "maxLength": 24 },
+        "contactText": { "type": "string", "maxLength": 400 },
+        "defaultTrialDays": { "type": "integer" },
+        "plans": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "headline", "caption", "plans", "updatedAt"]
+    },
+    "MaintenanceConfig": {
+      "title": "MaintenanceConfig",
+      "description": "Publicly readable website maintenance mode toggle and visual customization settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "enabled": { "type": "boolean" },
+        "mainCaption": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subtitle": { "type": "string", "maxLength": 300 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "logoUrl": { "type": "string", "maxLength": 1024 },
+        "buttonText": { "type": "string", "maxLength": 80 },
+        "buttonLink": { "type": "string", "maxLength": 512 },
+        "buttonColor": { "type": "string", "maxLength": 32 },
+        "buttonAction": { "type": "string", "enum": ["link", "reload", "contact_viber", "contact_telegram", "none"] },
+        "backgroundColor": { "type": "string", "maxLength": 32 },
+        "backgroundImageUrl": { "type": "string", "maxLength": 1024 },
+        "textColor": { "type": "string", "maxLength": 32 },
+        "viberContact": { "type": "string", "maxLength": 256 },
+        "telegramContact": { "type": "string", "maxLength": 256 },
+        "startTime": { "type": "string", "maxLength": 64 },
+        "expectedEndTime": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 254 },
+        "updatedAtIso": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "enabled", "mainCaption", "buttonColor", "buttonAction", "backgroundColor", "textColor", "updatedAt"]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Admin-managed bank and mobile wallet accounts for subscription payments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bankName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "logoUrl": { "type": "string", "maxLength": 1024 },
+        "accountName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "accountNumber": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "caption": { "type": "string", "maxLength": 500 },
+        "instructions": { "type": "string", "maxLength": 1200 },
+        "subscriptionLevel": { "type": "string", "maxLength": 80 },
+        "price": { "type": "integer" },
+        "priceText": { "type": "string", "maxLength": 80 },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "bankName", "accountName", "accountNumber", "subscriptionLevel", "price", "isActive", "createdAt", "updatedAt"]
+    },
+    "PaymentRequest": {
+      "title": "PaymentRequest",
+      "description": "User payment submission awaiting Admin screenshot verification and approval.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "amount": { "type": "integer" },
+        "currency": { "type": "string", "maxLength": 24 },
+        "bankId": { "type": "string", "maxLength": 128 },
+        "bankType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "transactionId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "screenshotUrl": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "subscriptionLevelId": { "type": "string", "maxLength": 80 },
+        "subscriptionLevel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "durationDays": { "type": "integer" },
+        "maxViberBots": { "type": "integer" },
+        "maxTelegramBots": { "type": "integer" },
+        "maxFacebookPages": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "reviewedBy": { "type": "string", "maxLength": 254 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "createdAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "userEmail", "accountId", "amount", "bankType", "transactionId", "screenshotUrl", "subscriptionLevel", "status", "createdAt", "updatedAt"]
+    },
+    "AdminContact": {
+      "title": "AdminContact",
+      "description": "Support contact channels managed by Admin and displayed to Users when enabled.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "platform": { "type": "string", "enum": ["viber", "telegram", "phone", "other"] },
+        "contactName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "value": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "description": { "type": "string", "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "platform", "contactName", "value", "isActive", "createdAt", "updatedAt"]
+    },
+    "SecurityEvent": {
+      "title": "SecurityEvent",
+      "description": "Server and auth security audit events visible strictly to Administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["login_success", "login_failed", "suspicious_activity", "unauthorized_access", "api_error", "rate_limited", "session_revoked", "maintenance_blocked"] },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "ipAddress": { "type": "string", "maxLength": 128 },
+        "userAgent": { "type": "string", "maxLength": 300 },
+        "route": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "createdAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "severity", "message", "createdAtIso", "createdAt"]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Active authenticated user workspace sessions with Admin revocation capability.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "ipAddress": { "type": "string", "maxLength": 128 },
+        "userAgent": { "type": "string", "maxLength": 300 },
+        "isRevoked": { "type": "boolean" },
+        "revokedAt": { "type": "string", "maxLength": 64 },
+        "revokedBy": { "type": "string", "maxLength": 254 },
+        "lastSeenAt": { "type": "string", "maxLength": 64 },
+        "createdAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "email", "isRevoked", "lastSeenAt", "createdAtIso", "createdAt", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable audit trail of Administrative configuration and review actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "targetType": { "type": "string", "enum": ["user", "payment", "bank", "subscription", "contact", "bot_health", "security", "maintenance", "system"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "createdAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorEmail", "action", "targetType", "summary", "createdAtIso", "createdAt"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Verified uploaded image assets (logos, payment screenshots, maintenance banners).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mimeType": { "type": "string", "enum": ["image/png", "image/jpeg", "image/webp", "image/gif"] },
+        "dataBase64": { "type": "string", "minLength": 1, "maxLength": 900000 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "purpose": { "type": "string", "enum": ["bank_logo", "payment_screenshot", "maintenance_asset"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "mimeType", "dataBase64", "purpose", "createdAt"]
+    },
     "Bot": {
       "title": "Bot",
-      "description": "Connected Viber or Telegram bot configuration with encrypted server-side token.",
+      "description": "Connected Viber, Telegram, or Facebook Page technical configuration with encrypted server-side token.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "platform": { "type": "string", "enum": ["viber", "telegram"] },
+        "platform": { "type": "string", "enum": ["viber", "telegram", "facebook"] },
         "status": { "type": "string", "enum": ["connected", "disconnected", "error", "awaiting_config"] },
         "encryptedToken": { "type": "string", "maxLength": 2048 },
         "tokenMasked": { "type": "string", "maxLength": 64 },
         "botUsername": { "type": "string", "maxLength": 128 },
         "botPlatformId": { "type": "string", "maxLength": 128 },
+        "avatarUrl": { "type": "string", "maxLength": 1024 },
+        "pageCategory": { "type": "string", "maxLength": 160 },
+        "oauthConnectedAt": { "type": "string", "maxLength": 64 },
+        "grantedScopes": { "type": "array" },
+        "webhookSubscribed": { "type": "boolean" },
         "webhookUrl": { "type": "string", "maxLength": 512 },
         "webhookStatus": { "type": "string", "enum": ["active", "pending", "error", "polling", "unset"] },
         "syncMode": { "type": "string", "enum": ["webhook", "polling"] },
         "lastSyncAt": { "type": "string", "maxLength": 64 },
         "lastError": { "type": "string", "maxLength": 1000 },
+        "healthStatus": { "type": "string", "enum": ["connected", "disconnected", "api_error", "invalid_token", "webhook_error", "permission_error"] },
+        "lastCheckedAt": { "type": "string", "maxLength": 64 },
+        "healthErrorDetails": { "type": "string", "maxLength": 1000 },
         "permissions": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -41,13 +284,13 @@
     },
     "Customer": {
       "title": "Customer",
-      "description": "Real Viber or Telegram customer record linked to a specific bot.",
+      "description": "Strict tenant-private Viber, Telegram, or Facebook Messenger customer record visible ONLY to ownerUid.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "botId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "platform": { "type": "string", "enum": ["viber", "telegram"] },
+        "platform": { "type": "string", "enum": ["viber", "telegram", "facebook"] },
         "platformUserId": { "type": "string", "minLength": 1, "maxLength": 256 },
         "platformName": { "type": "string", "maxLength": 160 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
@@ -56,6 +299,7 @@
         "isSubscribed": { "type": "boolean" },
         "lastMessageText": { "type": "string", "maxLength": 2000 },
         "lastMessageAt": { "type": "string", "maxLength": 64 },
+        "lastIncomingAt": { "type": "string", "maxLength": 64 },
         "unreadCount": { "type": "integer" },
         "firstContactAt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -65,14 +309,14 @@
     },
     "Message": {
       "title": "Message",
-      "description": "Permanent incoming or outgoing message exchanged via Viber or Telegram.",
+      "description": "Strict tenant-private incoming or outgoing customer message visible ONLY to ownerUid.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "customerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "botId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "platform": { "type": "string", "enum": ["viber", "telegram"] },
+        "platform": { "type": "string", "enum": ["viber", "telegram", "facebook"] },
         "platformUserId": { "type": "string", "minLength": 1, "maxLength": 256 },
         "platformMessageId": { "type": "string", "maxLength": 256 },
         "direction": { "type": "string", "enum": ["incoming", "outgoing"] },
@@ -90,17 +334,18 @@
     },
     "Broadcast": {
       "title": "Broadcast",
-      "description": "Broadcast campaign history and delivery counters.",
+      "description": "Tenant-private broadcast campaign history and delivery reports.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "title": { "type": "string", "minLength": 1, "maxLength": 160 },
         "botId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "platform": { "type": "string", "enum": ["viber", "telegram", "multi"] },
+        "platform": { "type": "string", "enum": ["viber", "telegram", "facebook", "multi"] },
         "messageType": { "type": "string", "enum": ["text", "image", "audio", "file"] },
         "text": { "type": "string", "maxLength": 4096 },
         "mediaUrl": { "type": "string", "maxLength": 1024 },
+        "messagingTag": { "type": "string", "enum": ["RESPONSE", "CONFIRMED_EVENT_UPDATE", "POST_PURCHASE_UPDATE", "ACCOUNT_UPDATE"] },
         "dedupeKey": { "type": "string", "maxLength": 128 },
         "totalTargets": { "type": "integer" },
         "successCount": { "type": "integer" },
@@ -108,6 +353,7 @@
         "status": { "type": "string", "enum": ["queued", "running", "completed", "cancelled", "failed"] },
         "startedAt": { "type": "string", "maxLength": 64 },
         "completedAt": { "type": "string", "maxLength": 64 },
+        "deliveryReport": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -115,14 +361,14 @@
     },
     "Flow": {
       "title": "Flow",
-      "description": "Automation workflow graph with nodes and connections.",
+      "description": "Tenant-private automation workflow graph with nodes and connections.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "botId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "platform": { "type": "string", "enum": ["all", "viber", "telegram"] },
+        "platform": { "type": "string", "enum": ["all", "viber", "telegram", "facebook"] },
         "isActive": { "type": "boolean" },
         "triggerKeywords": { "type": "array" },
         "nodes": { "type": "array" },
@@ -136,7 +382,7 @@
     },
     "AppSettings": {
       "title": "AppSettings",
-      "description": "Notification and general administrator settings.",
+      "description": "Notification and general user workspace preferences.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 64 },
@@ -145,6 +391,7 @@
         "volume": { "type": "integer" },
         "viberTone": { "type": "string", "maxLength": 64 },
         "telegramTone": { "type": "string", "maxLength": 64 },
+        "facebookTone": { "type": "string", "maxLength": 64 },
         "browserNotificationsEnabled": { "type": "boolean" },
         "platformName": { "type": "string", "maxLength": 100 },
         "defaultWebhookBaseUrl": { "type": "string", "maxLength": 512 },
@@ -156,12 +403,12 @@
     },
     "ErrorLog": {
       "title": "ErrorLog",
-      "description": "Structured server and integration error logs.",
+      "description": "Structured technical server and integration error logs.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "source": { "type": "string", "enum": ["viber_api", "telegram_api", "webhook", "broadcast", "flow", "database", "system"] },
+        "source": { "type": "string", "enum": ["viber_api", "telegram_api", "facebook_api", "webhook", "broadcast", "flow", "database", "system"] },
         "botId": { "type": "string", "maxLength": 128 },
         "severity": { "type": "string", "enum": ["info", "warning", "error"] },
         "message": { "type": "string", "maxLength": 512 },
@@ -176,33 +423,73 @@
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Authorized FOREVER BOT administrators."
     },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User workspace profiles, bot quotas, and subscription expiry dates."
+    },
+    "/preassigned_users/{inviteId}": {
+      "schema": { "$ref": "#/entities/PreassignedUser" },
+      "description": "Admin pre-assigned subscription plans keyed by email."
+    },
+    "/platform_config/{configId}": {
+      "schema": { "$ref": "#/entities/PricingConfig" },
+      "description": "Public pricing plans (pricing) and website maintenance config (maintenance)."
+    },
+    "/bank_accounts/{bankId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "Admin-managed payment bank and wallet accounts."
+    },
+    "/payment_requests/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "User payment submissions pending Admin verification."
+    },
+    "/admin_contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/AdminContact" },
+      "description": "Support contact channels shown when enabled by Admin."
+    },
+    "/security_events/{eventId}": {
+      "schema": { "$ref": "#/entities/SecurityEvent" },
+      "description": "Login history, security alerts, and unauthorized access events."
+    },
+    "/user_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/UserSession" },
+      "description": "Active user sessions monitorable and revocable by Admin."
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable administrative activity logs."
+    },
+    "/media_assets/{assetId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Safe uploaded image assets for banks, payment proofs, and maintenance banners."
+    },
     "/bots/{botId}": {
       "schema": { "$ref": "#/entities/Bot" },
-      "description": "Viber and Telegram bot connections."
+      "description": "Viber and Telegram bot technical connections (Admin may inspect technical status only)."
     },
     "/customers/{customerId}": {
       "schema": { "$ref": "#/entities/Customer" },
-      "description": "Real Viber and Telegram customer directory."
+      "description": "Strict tenant-private Viber and Telegram customer directory."
     },
     "/messages/{messageId}": {
       "schema": { "$ref": "#/entities/Message" },
-      "description": "Permanent message log across all connected bots."
+      "description": "Strict tenant-private message log across owner bots."
     },
     "/broadcasts/{broadcastId}": {
       "schema": { "$ref": "#/entities/Broadcast" },
-      "description": "Broadcast campaigns and delivery reports."
+      "description": "Tenant-private broadcast campaigns and delivery reports."
     },
     "/flows/{flowId}": {
       "schema": { "$ref": "#/entities/Flow" },
-      "description": "Visual automation flows for Viber and Telegram bots."
+      "description": "Tenant-private visual automation flows."
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/AppSettings" },
-      "description": "Audio notification and general administrator preferences."
+      "description": "Audio notification and workspace preferences."
     },
     "/error_logs/{logId}": {
       "schema": { "$ref": "#/entities/ErrorLog" },
-      "description": "API, webhook, and system error logs."
+      "description": "API, webhook, and system technical error logs."
     }
   }
 }

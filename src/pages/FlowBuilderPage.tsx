@@ -9,6 +9,7 @@ import {
   Link2,
   CheckCircle2,
   AlertCircle,
+  Lock,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { authFetch, parseApiJson } from '../lib/apiClient';
@@ -66,8 +67,16 @@ function createDefaultFlow(ownerUid: string): FlowRecord {
 }
 
 export const FlowBuilderPage: React.FC = () => {
-  const { workspaceUid, bots, customers, flows, saveFlow, toggleFlowActive, deleteFlow } =
-    useStore();
+  const {
+    workspaceUid,
+    bots,
+    customers,
+    flows,
+    subscriptionStatus,
+    saveFlow,
+    toggleFlowActive,
+    deleteFlow,
+  } = useStore();
 
   const [draft, setDraft] = useState<FlowRecord | null>(null);
   const [isNewDraft, setIsNewDraft] = useState(false);
@@ -222,6 +231,10 @@ export const FlowBuilderPage: React.FC = () => {
 
   const handleTestFlow = async () => {
     if (!activeFlow) return;
+    if (testLive && !subscriptionStatus.active) {
+      setStatusMsg({ type: 'err', text: subscriptionStatus.reason });
+      return;
+    }
     setTestTrace([]);
     setStatusMsg(null);
     try {
@@ -233,7 +246,7 @@ export const FlowBuilderPage: React.FC = () => {
           sampleText: testInput,
           botId: targetCustomer?.botId || (activeFlow.botId !== 'all' ? activeFlow.botId : undefined),
           platformUserId: targetCustomer?.platformUserId,
-          liveSend: testLive && Boolean(targetCustomer),
+          liveSend: subscriptionStatus.active && testLive && Boolean(targetCustomer),
         }),
       });
       const json = await parseApiJson<{
@@ -340,6 +353,20 @@ export const FlowBuilderPage: React.FC = () => {
         )}
       </div>
 
+      {!subscriptionStatus.active && (
+        <div className="rounded-xl border border-red-500/40 bg-red-950/40 px-4 py-3 text-xs text-red-100 flex items-start gap-2.5">
+          <Lock className="w-4 h-4 shrink-0 text-red-300 mt-0.5" />
+          <div>
+            <p className="font-semibold text-[#FDE68A]">
+              Auto-Reply Flows Paused — Subscription Expired / Pending
+            </p>
+            <p className="text-red-200/90 mt-0.5 leading-relaxed">
+              {subscriptionStatus.reason} You can still edit and save flows for when your days are renewed.
+            </p>
+          </div>
+        </div>
+      )}
+
       {statusMsg && (
         <div
           className={`rounded-xl border px-4 py-2.5 text-xs flex items-center gap-2 ${
@@ -403,6 +430,7 @@ export const FlowBuilderPage: React.FC = () => {
                   <option value="all">All Platforms</option>
                   <option value="viber">Viber Only</option>
                   <option value="telegram">Telegram Only</option>
+                  <option value="facebook">Facebook Page Only</option>
                 </select>
                 <select
                   value={activeFlow.botId}
@@ -419,6 +447,12 @@ export const FlowBuilderPage: React.FC = () => {
                   ))}
                 </select>
               </div>
+              {(activeFlow.platform === 'facebook' ||
+                bots.find((b) => b.id === activeFlow.botId)?.platform === 'facebook') && (
+                <p className="text-[11px] text-amber-200/90 leading-relaxed">
+                  Facebook Pages default to Manual Human Inbox. Enable &ldquo;Allow Auto-Reply Flows&rdquo; on that Page in Channel Settings to trigger this flow automatically.
+                </p>
+              )}
             </div>
 
             <div className="border-t border-white/10 pt-3 space-y-2">
@@ -824,16 +858,27 @@ export const FlowBuilderPage: React.FC = () => {
               />
               {customers.length > 0 && (
                 <>
-                  <label className="flex items-center gap-2 text-[#C7B7B2] cursor-pointer">
+                  <label
+                    className={`flex items-center gap-2 ${
+                      subscriptionStatus.active
+                        ? 'text-[#C7B7B2] cursor-pointer'
+                        : 'text-[#7D6C67] cursor-not-allowed'
+                    }`}
+                  >
                     <input
                       type="checkbox"
-                      checked={testLive}
+                      disabled={!subscriptionStatus.active}
+                      checked={subscriptionStatus.active && testLive}
                       onChange={(e) => setTestLive(e.target.checked)}
                       className="accent-[#D4AF37]"
                     />
-                    <span>Send real test message to customer</span>
+                    <span>
+                      {subscriptionStatus.active
+                        ? 'Send real test message to customer'
+                        : 'Live test send disabled (Expired)'}
+                    </span>
                   </label>
-                  {testLive && (
+                  {subscriptionStatus.active && testLive && (
                     <select
                       value={testCustomerId}
                       onChange={(e) => setTestCustomerId(e.target.value)}

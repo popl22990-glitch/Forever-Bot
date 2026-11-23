@@ -7,12 +7,13 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { onAuthStateChanged, signOut as firebaseSignOut, type User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   increment,
   limit,
   onSnapshot,
@@ -29,20 +30,56 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
-import { authFetch, parseApiJson } from '../lib/apiClient';
+import {
+  authFetch,
+  parseApiJson,
+  prepareImageForAssetUpload,
+  resetClientSessionId,
+  resolveApiUrl,
+  resolveWsUrl,
+} from '../lib/apiClient';
 import { audioNotifier } from '../lib/audioNotifier';
+import {
+  addDaysIso,
+  DEFAULT_MAINTENANCE_CONFIG,
+  DEFAULT_MAX_BOTS,
+  DEFAULT_MAX_FACEBOOK_PAGES,
+  DEFAULT_MAX_TELEGRAM_BOTS,
+  DEFAULT_MAX_VIBER_BOTS,
+  DEFAULT_PRICING_CONFIG,
+  emailToInviteId,
+  evaluateSubscription,
+  normalizeMaxBots,
+  normalizePlatformBots,
+  parsePriceAmount,
+  SUPER_ADMIN_EMAIL,
+  type SubscriptionEvaluation,
+} from '../lib/subscription';
 import type {
+  AdminAuditLogRecord,
+  AdminContactRecord,
+  AdminTechnicalBotView,
   AppSettingsRecord,
+  BankAccountRecord,
   BotRecord,
+  BotTechnicalHealthReport,
   BroadcastRecord,
   CustomerRecord,
   ErrorLogRecord,
+  FacebookConnectionStatus,
   FlowRecord,
+  MaintenanceConfigRecord,
+  MediaAssetPurpose,
   MessageRecord,
+  PaymentRequestRecord,
   Platform,
+  PreassignedUserRecord,
+  PricingConfigRecord,
+  SecurityEventRecord,
+  UserProfileRecord,
+  UserRole,
+  UserSessionRecord,
 } from '../types';
-
-export const WORKSPACE_UID = 'forever_bot_workspace';
 
 interface PendingSyncEvent {
   id: string;
@@ -51,9 +88,38 @@ interface PendingSyncEvent {
   createdAtIso: string;
 }
 
+export interface ToastAlertItem {
+  id: string;
+  title: string;
+  message: string;
+  tone: 'gold' | 'emerald' | 'crimson';
+  createdAtIso: string;
+}
+
 interface StoreContextValue {
   user: User | null;
+  authReady: boolean;
+  profileReady: boolean;
   workspaceUid: string;
+  userProfile: UserProfileRecord | null;
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
+  subscriptionStatus: SubscriptionEvaluation;
+  pricingConfig: PricingConfigRecord;
+  maintenanceConfig: MaintenanceConfigRecord;
+  allUsers: UserProfileRecord[];
+  preassignedUsers: PreassignedUserRecord[];
+  bankAccounts: BankAccountRecord[];
+  paymentRequests: PaymentRequestRecord[];
+  adminContacts: AdminContactRecord[];
+  adminTechnicalBots: AdminTechnicalBotView[];
+  securityEvents: SecurityEventRecord[];
+  userSessions: UserSessionRecord[];
+  adminAuditLogs: AdminAuditLogRecord[];
+  toastAlerts: ToastAlertItem[];
+  sessionRevokedNotice: string;
+  clearSessionRevokedNotice: () => void;
+  dismissToastAlert: (id: string) => void;
   bots: BotRecord[];
   customers: CustomerRecord[];
   messages: MessageRecord[];
@@ -61,11 +127,23 @@ interface StoreContextValue {
   flows: FlowRecord[];
   settings: AppSettingsRecord;
   errorLogs: ErrorLogRecord[];
+  facebookStatus: FacebookConnectionStatus | null;
+  facebookStatusLoading: boolean;
   wsConnected: boolean;
   audioUnlocked: boolean;
+  signOut: () => Promise<void>;
   unlockAudio: () => Promise<boolean>;
+  syncMessagesNow: () => Promise<{ processedCount: number; pendingCount: number }>;
+  uploadImageAsset: (file: File, purpose: MediaAssetPurpose) => Promise<string>;
   upsertBot: (bot: BotRecord, isNew: boolean) => Promise<void>;
   deleteBot: (botId: string) => Promise<void>;
+  refreshFacebookStatus: () => Promise<FacebookConnectionStatus | null>;
+  getFacebookOAuthUrl: () => Promise<{ url: string; redirectUri: string }>;
+  syncFacebookPages: () => Promise<FacebookConnectionStatus | null>;
+  connectFacebookPage: (pageId: string) => Promise<{ bot: BotRecord; webhookSubscribed: boolean; warning?: string }>;
+  disconnectFacebookPage: (botId: string) => Promise<BotRecord>;
+  reconnectFacebookPage: (botId: string) => Promise<{ bot: BotRecord; webhookSubscribed: boolean; warning?: string }>;
+  disconnectFacebookAccount: () => Promise<void>;
   renameCustomer: (customerId: string, displayName: string) => Promise<void>;
   markCustomerRead: (customerId: string) => Promise<void>;
   saveMessage: (msg: MessageRecord) => Promise<void>;
@@ -74,6 +152,62 @@ interface StoreContextValue {
   toggleFlowActive: (flowId: string, isActive: boolean) => Promise<void>;
   deleteFlow: (flowId: string) => Promise<void>;
   saveSettings: (partial: Partial<AppSettingsRecord>) => Promise<void>;
+  savePricingConfig: (config: PricingConfigRecord) => Promise<void>;
+  saveMaintenanceConfig: (config: MaintenanceConfigRecord) => Promise<void>;
+  saveBankAccount: (bank: BankAccountRecord, isNew: boolean) => Promise<void>;
+  toggleBankAccount: (bankId: string, isActive: boolean) => Promise<void>;
+  deleteBankAccount: (bankId: string) => Promise<void>;
+  submitPaymentRequest: (payload: {
+    accountId: string;
+    amount: number;
+    bankId?: string;
+    bankType: string;
+    transactionId: string;
+    screenshotUrl: string;
+    subscriptionLevelId?: string;
+    subscriptionLevel: string;
+  }) => Promise<void>;
+  reviewPaymentRequest: (
+    paymentId: string,
+    decision: 'approved' | 'rejected',
+    adminNote?: string
+  ) => Promise<void>;
+  saveAdminContact: (contact: AdminContactRecord, isNew: boolean) => Promise<void>;
+  toggleAdminContact: (contactId: string, isActive: boolean) => Promise<void>;
+  deleteAdminContact: (contactId: string) => Promise<void>;
+  refreshAdminBots: () => Promise<void>;
+  runBotHealthCheck: (botId: string) => Promise<BotTechnicalHealthReport>;
+  runAllBotsHealthCheck: () => Promise<BotTechnicalHealthReport[]>;
+  refreshAdminSecurityData: () => Promise<void>;
+  revokeUserSession: (sessionId: string, targetUid?: string) => Promise<void>;
+  updateUserSubscription: (
+    targetUid: string,
+    updates: {
+      expiresAt?: string;
+      isLifetime?: boolean;
+      maxBots?: number;
+      maxViberBots?: number;
+      maxTelegramBots?: number;
+      maxFacebookPages?: number;
+      planName?: string;
+      planStartDate?: string;
+      role?: UserRole;
+      note?: string;
+    }
+  ) => Promise<void>;
+  preassignUserByEmail: (payload: {
+    email: string;
+    planName: string;
+    durationDays: number;
+    expiresAt: string;
+    isLifetime: boolean;
+    maxBots?: number;
+    maxViberBots?: number;
+    maxTelegramBots?: number;
+    maxFacebookPages?: number;
+    note?: string;
+  }) => Promise<void>;
+  deletePreassignedUser: (inviteId: string) => Promise<void>;
   logError: (
     source: ErrorLogRecord['source'],
     message: string,
@@ -85,12 +219,13 @@ interface StoreContextValue {
 }
 
 const DEFAULT_SETTINGS: AppSettingsRecord = {
-  id: `settings_${WORKSPACE_UID}`,
-  ownerUid: WORKSPACE_UID,
+  id: 'settings_default',
+  ownerUid: '',
   soundEnabled: true,
   volume: 90,
   viberTone: 'royal_chime',
   telegramTone: 'gold_pulse',
+  facebookTone: 'messenger_pop',
   browserNotificationsEnabled: false,
   platformName: 'FOREVER BOT',
   defaultWebhookBaseUrl: typeof window !== 'undefined' ? window.location.origin : '',
@@ -103,6 +238,25 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [profileReady, setProfileReady] = useState(false);
+
+  const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
+  const [hasAdminDoc, setHasAdminDoc] = useState(false);
+  const [pricingConfig, setPricingConfig] = useState<PricingConfigRecord>(DEFAULT_PRICING_CONFIG);
+  const [maintenanceConfig, setMaintenanceConfig] = useState<MaintenanceConfigRecord>(
+    DEFAULT_MAINTENANCE_CONFIG
+  );
+  const [allUsers, setAllUsers] = useState<UserProfileRecord[]>([]);
+  const [preassignedUsers, setPreassignedUsers] = useState<PreassignedUserRecord[]>([]);
+  const [bankAccounts, setBankAccounts] = useState<BankAccountRecord[]>([]);
+  const [paymentRequests, setPaymentRequests] = useState<PaymentRequestRecord[]>([]);
+  const [adminContacts, setAdminContacts] = useState<AdminContactRecord[]>([]);
+  const [adminTechnicalBots, setAdminTechnicalBots] = useState<AdminTechnicalBotView[]>([]);
+  const [securityEvents, setSecurityEvents] = useState<SecurityEventRecord[]>([]);
+  const [userSessions, setUserSessions] = useState<UserSessionRecord[]>([]);
+  const [adminAuditLogs, setAdminAuditLogs] = useState<AdminAuditLogRecord[]>([]);
+  const [toastAlerts, setToastAlerts] = useState<ToastAlertItem[]>([]);
+  const [sessionRevokedNotice, setSessionRevokedNotice] = useState('');
 
   const [bots, setBots] = useState<BotRecord[]>([]);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
@@ -111,10 +265,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [flows, setFlows] = useState<FlowRecord[]>([]);
   const [settings, setSettings] = useState<AppSettingsRecord>(DEFAULT_SETTINGS);
   const [errorLogs, setErrorLogs] = useState<ErrorLogRecord[]>([]);
+  const [facebookStatus, setFacebookStatus] = useState<FacebookConnectionStatus | null>(null);
+  const [facebookStatusLoading, setFacebookStatusLoading] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
 
-  const workspaceUid = user?.uid || WORKSPACE_UID;
+  const workspaceUid = user?.uid || '';
+  const isSuperAdmin = user?.email?.toLowerCase() === SUPER_ADMIN_EMAIL;
+  const isAdmin =
+    isSuperAdmin ||
+    hasAdminDoc ||
+    userProfile?.role === 'super_admin' ||
+    userProfile?.role === 'admin';
+
+  const subscriptionStatus = useMemo(
+    () => evaluateSubscription(userProfile, user?.email),
+    [userProfile, user?.email]
+  );
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -124,17 +291,64 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   botsRef.current = bots;
   const flowsRef = useRef(flows);
   flowsRef.current = flows;
+  const pricingRef = useRef(pricingConfig);
+  pricingRef.current = pricingConfig;
+  const userProfileRef = useRef(userProfile);
+  userProfileRef.current = userProfile;
   const workspaceUidRef = useRef(workspaceUid);
   workspaceUidRef.current = workspaceUid;
   const initialMessagesLoadedRef = useRef(false);
+  const initialPaymentsLoadedRef = useRef(false);
+  const prevPaymentStatusMapRef = useRef<Map<string, string>>(new Map());
   const soundedMessageIdsRef = useRef<Set<string>>(new Set());
   const telegramOffsetsRef = useRef<Record<string, number>>({});
+  const isAdminRef = useRef(isAdmin);
+  isAdminRef.current = isAdmin;
+
+  const pushToast = useCallback((alert: Omit<ToastAlertItem, 'id' | 'createdAtIso'>) => {
+    const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setToastAlerts((prev) => [
+      { ...alert, id, createdAtIso: new Date().toISOString() },
+      ...prev.slice(0, 4),
+    ]);
+    setTimeout(() => {
+      setToastAlerts((prev) => prev.filter((t) => t.id !== id));
+    }, 6500);
+  }, []);
+
+  const dismissToastAlert = useCallback((id: string) => {
+    setToastAlerts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const clearSessionRevokedNotice = useCallback(() => {
+    setSessionRevokedNotice('');
+  }, []);
 
   const unlockAudio = useCallback(async () => {
     const ok = await audioNotifier.unlockAudio();
     setAudioUnlocked(ok);
     return ok;
   }, []);
+
+  const signOut = useCallback(async () => {
+    resetClientSessionId();
+    await firebaseSignOut(auth);
+  }, []);
+
+  const postAdminAudit = useCallback(
+    async (
+      action: string,
+      targetType: AdminAuditLogRecord['targetType'],
+      summary: string,
+      targetId?: string
+    ) => {
+      await authFetch('/api/admin/audit', {
+        method: 'POST',
+        body: JSON.stringify({ action, targetType, targetId, summary }),
+      }).catch(() => {});
+    },
+    []
+  );
 
   // Auto-unlock Web Audio on first user interaction anywhere in app
   useEffect(() => {
@@ -149,13 +363,452 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => window.removeEventListener('pointerdown', handlePointer);
   }, []);
 
+  // Listen for session revocation or server maintenance enforcement events from apiClient
+  useEffect(() => {
+    const handleRevoked = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string }>).detail;
+      setSessionRevokedNotice(
+        detail?.message || 'Your session was terminated by an Administrator. Please sign in again.'
+      );
+      resetClientSessionId();
+      firebaseSignOut(auth).catch(() => {});
+    };
+
+    const handleMaintenance = () => {
+      fetch(resolveApiUrl('/api/public/maintenance'))
+        .then((r) => r.json())
+        .then((data: { ok?: boolean; maintenance?: MaintenanceConfigRecord }) => {
+          if (data?.maintenance) {
+            setMaintenanceConfig({
+              ...DEFAULT_MAINTENANCE_CONFIG,
+              ...data.maintenance,
+            });
+          }
+        })
+        .catch(() => {});
+    };
+
+    window.addEventListener('foreverbot:session-revoked', handleRevoked);
+    window.addEventListener('foreverbot:maintenance', handleMaintenance);
+    return () => {
+      window.removeEventListener('foreverbot:session-revoked', handleRevoked);
+      window.removeEventListener('foreverbot:maintenance', handleMaintenance);
+    };
+  }, []);
+
+  // Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
       setAuthReady(true);
+      if (!u) {
+        setUserProfile(null);
+        setHasAdminDoc(false);
+        setProfileReady(true);
+        setAllUsers([]);
+        setPreassignedUsers([]);
+        setBankAccounts([]);
+        setPaymentRequests([]);
+        setAdminTechnicalBots([]);
+        setSecurityEvents([]);
+        setUserSessions([]);
+        setAdminAuditLogs([]);
+        setBots([]);
+        setCustomers([]);
+        setMessages([]);
+        setBroadcasts([]);
+        setFlows([]);
+        setErrorLogs([]);
+        setFacebookStatus(null);
+        initialMessagesLoadedRef.current = false;
+        initialPaymentsLoadedRef.current = false;
+        prevPaymentStatusMapRef.current.clear();
+      } else {
+        setSessionRevokedNotice('');
+        setProfileReady(false);
+      }
     });
     return () => unsub();
   }, []);
+
+  // Publicly readable Pricing, Maintenance Config & Active Contacts
+  useEffect(() => {
+    const unsubPricing = onSnapshot(
+      doc(db, 'platform_config', 'pricing'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as PricingConfigRecord;
+          setPricingConfig({
+            ...DEFAULT_PRICING_CONFIG,
+            ...data,
+            plans: Array.isArray(data.plans) ? data.plans : DEFAULT_PRICING_CONFIG.plans,
+          });
+        } else {
+          setPricingConfig(DEFAULT_PRICING_CONFIG);
+        }
+      },
+      () => {
+        setPricingConfig(DEFAULT_PRICING_CONFIG);
+      }
+    );
+
+    const unsubMaint = onSnapshot(
+      doc(db, 'platform_config', 'maintenance'),
+      (snap) => {
+        if (snap.exists()) {
+          setMaintenanceConfig({
+            ...DEFAULT_MAINTENANCE_CONFIG,
+            ...(snap.data() as MaintenanceConfigRecord),
+          });
+        } else {
+          setMaintenanceConfig(DEFAULT_MAINTENANCE_CONFIG);
+        }
+      },
+      () => {
+        fetch(resolveApiUrl('/api/public/maintenance'))
+          .then((r) => r.json())
+          .then((d: { maintenance?: MaintenanceConfigRecord }) => {
+            if (d?.maintenance) {
+              setMaintenanceConfig({ ...DEFAULT_MAINTENANCE_CONFIG, ...d.maintenance });
+            }
+          })
+          .catch(() => {});
+      }
+    );
+
+    // Fetch backend maintenance fallback on initial load too
+    fetch(resolveApiUrl('/api/public/maintenance'))
+      .then((r) => r.json())
+      .then((d: { maintenance?: MaintenanceConfigRecord }) => {
+        if (d?.maintenance) {
+          setMaintenanceConfig({ ...DEFAULT_MAINTENANCE_CONFIG, ...d.maintenance });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      unsubPricing();
+      unsubMaint();
+    };
+  }, []);
+
+  // Active Admin Contacts (all for Super Admin, active-only for Users/Public Login)
+  useEffect(() => {
+    const q = isSuperAdmin
+      ? query(collection(db, 'admin_contacts'))
+      : query(collection(db, 'admin_contacts'), where('isActive', '==', true));
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as AdminContactRecord)
+          .sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0));
+        setAdminContacts(list);
+      },
+      () => {
+        setAdminContacts([]);
+      }
+    );
+    return () => unsub();
+  }, [isSuperAdmin]);
+
+  // Ensure user profile + admin record exists on sign-in, then subscribe in real time
+  useEffect(() => {
+    if (!authReady || !user) return;
+    let cancelled = false;
+
+    const ensureProfileAndListen = async () => {
+      const uid = user.uid;
+      const email = (user.email || '').trim().toLowerCase();
+      const superAdmin = email === SUPER_ADMIN_EMAIL;
+      const nowIso = new Date().toISOString();
+
+      try {
+        const adminSnap = await getDoc(doc(db, 'admins', uid));
+        if (!cancelled) {
+          setHasAdminDoc(adminSnap.exists());
+        }
+        if (superAdmin && !adminSnap.exists()) {
+          await setDoc(doc(db, 'admins', uid), {
+            uid,
+            email,
+            displayName: (user.displayName || 'Super Admin').slice(0, 120),
+            role: 'super_admin',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (!cancelled) setHasAdminDoc(true);
+        }
+
+        const userRef = doc(db, 'users', uid);
+        const userSnap = await getDoc(userRef);
+
+        if (!userSnap.exists()) {
+          let initialExpiresAt = '';
+          let initialPlanName = superAdmin ? 'Super Admin' : 'Unactivated';
+          let initialMaxBots = DEFAULT_MAX_BOTS;
+          let initialViber = DEFAULT_MAX_VIBER_BOTS;
+          let initialTelegram = DEFAULT_MAX_TELEGRAM_BOTS;
+          let initialFacebook = DEFAULT_MAX_FACEBOOK_PAGES;
+
+          if (!superAdmin && email) {
+            const inviteId = emailToInviteId(email);
+            try {
+              const inviteSnap = await getDoc(doc(db, 'preassigned_users', inviteId));
+              if (inviteSnap.exists()) {
+                const inv = inviteSnap.data() as PreassignedUserRecord;
+                initialExpiresAt =
+                  inv.expiresAt || (inv.durationDays > 0 ? addDaysIso(inv.durationDays) : '');
+                initialPlanName = inv.planName || 'Preassigned Plan';
+                initialViber = normalizePlatformBots(inv.maxViberBots, DEFAULT_MAX_VIBER_BOTS);
+                initialTelegram = normalizePlatformBots(
+                  inv.maxTelegramBots,
+                  DEFAULT_MAX_TELEGRAM_BOTS
+                );
+                initialFacebook = normalizePlatformBots(
+                  inv.maxFacebookPages,
+                  DEFAULT_MAX_FACEBOOK_PAGES
+                );
+                initialMaxBots = normalizeMaxBots(inv.maxBots, initialViber + initialTelegram);
+              }
+            } catch {
+              // No preassigned plan
+            }
+          }
+
+          await setDoc(userRef, {
+            uid,
+            email,
+            displayName: (user.displayName || email.split('@')[0] || 'User').slice(0, 120),
+            photoURL: (user.photoURL || '').slice(0, 1024),
+            role: superAdmin ? 'super_admin' : adminSnap.exists() ? 'admin' : 'user',
+            planName: initialPlanName,
+            planStartDate: nowIso,
+            expiresAt: initialExpiresAt,
+            isLifetime: superAdmin || adminSnap.exists(),
+            maxBots: initialMaxBots,
+            maxViberBots: initialViber,
+            maxTelegramBots: initialTelegram,
+            maxFacebookPages: initialFacebook,
+            note: '',
+            lastLoginAt: nowIso,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(userRef, {
+            displayName: (user.displayName || email.split('@')[0] || 'User').slice(0, 120),
+            photoURL: (user.photoURL || '').slice(0, 1024),
+            lastLoginAt: nowIso,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      } catch (err) {
+        console.warn('User profile init warning:', err);
+      }
+    };
+
+    ensureProfileAndListen();
+
+    const unsubProfile = onSnapshot(
+      doc(db, 'users', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const prof = snap.data() as UserProfileRecord;
+          setUserProfile(prof);
+          authFetch('/api/sync/user-profile', {
+            method: 'POST',
+            body: JSON.stringify({ profile: prof }),
+          }).catch(() => {});
+        } else {
+          setUserProfile(null);
+        }
+        setProfileReady(true);
+      },
+      (err) => {
+        setProfileReady(true);
+        handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubProfile();
+    };
+  }, [authReady, user]);
+
+  // Session Heartbeat (records Active Sessions & enforces immediate Admin Session Revoke)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    let disposed = false;
+
+    const sendHeartbeat = async (isNewLogin: boolean) => {
+      if (disposed) return;
+      try {
+        await authFetch('/api/auth/session-heartbeat', {
+          method: 'POST',
+          body: JSON.stringify({
+            displayName: user.displayName || user.email || '',
+            isNewLogin,
+          }),
+        });
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+
+    void sendHeartbeat(true);
+    const timer = setInterval(() => {
+      void sendHeartbeat(false);
+    }, 45_000);
+
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
+  }, [authReady, user]);
+
+  // Bank Accounts & Payment Requests Listeners (Respects Admin vs User permissions + Real-time Alerts)
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    const bankQuery = isSuperAdmin
+      ? query(collection(db, 'bank_accounts'))
+      : query(collection(db, 'bank_accounts'), where('isActive', '==', true));
+
+    const unsubBanks = onSnapshot(
+      bankQuery,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as BankAccountRecord)
+          .sort((a, b) => Number(a.sortOrder || 0) - Number(b.sortOrder || 0));
+        setBankAccounts(list);
+      },
+      () => {
+        setBankAccounts([]);
+      }
+    );
+
+    const paymentQuery = isSuperAdmin
+      ? query(collection(db, 'payment_requests'), orderBy('createdAt', 'desc'), limit(200))
+      : query(collection(db, 'payment_requests'), where('uid', '==', user.uid), limit(100));
+
+    const unsubPayments = onSnapshot(
+      paymentQuery,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as PaymentRequestRecord)
+          .sort((a, b) => (b.createdAtIso || '').localeCompare(a.createdAtIso || ''));
+
+        if (!initialPaymentsLoadedRef.current) {
+          for (const p of list) {
+            prevPaymentStatusMapRef.current.set(p.id, p.status);
+          }
+          initialPaymentsLoadedRef.current = true;
+        } else {
+          for (const p of list) {
+            const prevStatus = prevPaymentStatusMapRef.current.get(p.id);
+            if (!prevStatus && isAdminRef.current && p.status === 'pending') {
+              pushToast({
+                title: 'New Payment Submitted',
+                message: `${p.userEmail} submitted ${p.amount.toLocaleString()} (${p.bankType}) for ${p.subscriptionLevel}`,
+                tone: 'gold',
+              });
+            } else if (prevStatus && prevStatus !== p.status && p.uid === user.uid) {
+              pushToast({
+                title: p.status === 'approved' ? 'Payment Approved!' : 'Payment Update',
+                message:
+                  p.status === 'approved'
+                    ? `${p.subscriptionLevel} plan is now active on your account.`
+                    : `Payment (${p.transactionId}) was ${p.status}. ${p.adminNote || ''}`,
+                tone: p.status === 'approved' ? 'emerald' : 'crimson',
+              });
+            }
+            prevPaymentStatusMapRef.current.set(p.id, p.status);
+          }
+        }
+        setPaymentRequests(list);
+      },
+      () => {
+        setPaymentRequests([]);
+      }
+    );
+
+    return () => {
+      unsubBanks();
+      unsubPayments();
+    };
+  }, [authReady, user, isSuperAdmin, pushToast]);
+
+  // Admin-only listeners for Users, Preassigned Invites, Technical Bot Health & Security Center
+  const refreshAdminBots = useCallback(async () => {
+    if (!isAdminRef.current) return;
+    try {
+      const res = await authFetch('/api/admin/bots');
+      if (!res.ok) return;
+      const data = await parseApiJson<{ ok?: boolean; bots?: AdminTechnicalBotView[] }>(res);
+      if (Array.isArray(data.bots)) {
+        setAdminTechnicalBots(data.bots);
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const refreshAdminSecurityData = useCallback(async () => {
+    if (!isAdminRef.current) return;
+    try {
+      const res = await authFetch('/api/admin/security');
+      if (!res.ok) return;
+      const data = await parseApiJson<{
+        ok?: boolean;
+        securityEvents?: SecurityEventRecord[];
+        sessions?: UserSessionRecord[];
+        auditLogs?: AdminAuditLogRecord[];
+      }>(res);
+      if (Array.isArray(data.securityEvents)) setSecurityEvents(data.securityEvents);
+      if (Array.isArray(data.sessions)) setUserSessions(data.sessions);
+      if (Array.isArray(data.auditLogs)) setAdminAuditLogs(data.auditLogs);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !user || !isSuperAdmin) {
+      setAllUsers([]);
+      setPreassignedUsers([]);
+      return;
+    }
+
+    const unsubUsers = onSnapshot(
+      query(collection(db, 'users'), orderBy('createdAt', 'desc')),
+      (snap) => {
+        setAllUsers(snap.docs.map((d) => d.data() as UserProfileRecord));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+    );
+
+    const unsubPreassigned = onSnapshot(
+      collection(db, 'preassigned_users'),
+      (snap) => {
+        setPreassignedUsers(snap.docs.map((d) => d.data() as PreassignedUserRecord));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'preassigned_users')
+    );
+
+    return () => {
+      unsubUsers();
+      unsubPreassigned();
+    };
+  }, [authReady, user, isSuperAdmin]);
+
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin) return;
+    void refreshAdminBots();
+    void refreshAdminSecurityData();
+  }, [authReady, user, isAdmin, refreshAdminBots, refreshAdminSecurityData]);
 
   const persistPendingSyncEvent = useCallback(
     async (evt: PendingSyncEvent, playSound: boolean) => {
@@ -190,6 +843,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               isSubscribed: true,
               lastMessageText: text.slice(0, 1900),
               lastMessageAt: timestampIso,
+              lastIncomingAt: timestampIso,
               unreadCount: 1,
               firstContactAt: timestampIso,
               createdAt: serverTimestamp(),
@@ -203,6 +857,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               isSubscribed: true,
               lastMessageText: text.slice(0, 1900),
               lastMessageAt: timestampIso,
+              lastIncomingAt: timestampIso,
               unreadCount: increment(1),
               updatedAt: serverTimestamp(),
             });
@@ -215,6 +870,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             isSubscribed: true,
             lastMessageText: text.slice(0, 1900),
             lastMessageAt: timestampIso,
+            lastIncomingAt: timestampIso,
             unreadCount: increment(1),
             updatedAt: serverTimestamp(),
           });
@@ -246,11 +902,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const tone =
             platform === 'viber'
               ? settingsRef.current.viberTone
+              : platform === 'facebook'
+              ? settingsRef.current.facebookTone || 'messenger_pop'
               : settingsRef.current.telegramTone;
           audioNotifier.playNotification(platform, settingsRef.current.volume, tone);
           if (settingsRef.current.browserNotificationsEnabled) {
+            const pLabel =
+              platform === 'viber' ? 'Viber' : platform === 'facebook' ? 'Facebook' : 'Telegram';
             audioNotifier.sendBrowserNotification(
-              `FOREVER BOT · ${platform === 'viber' ? 'Viber' : 'Telegram'} (${platformName})`,
+              `FOREVER BOT · ${pLabel} (${platformName})`,
               text.slice(0, 140)
             );
           }
@@ -301,14 +961,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     []
   );
 
-  // Immediate Firestore real-time listeners (no blocking Google login)
+  // STRICT TENANT PRIVACY: Every workspace listener scopes strictly to ownerUid == user.uid (EVEN for Admins!)
   useEffect(() => {
-    if (!authReady) return;
-    const isSuper = user?.email === 'ultraspin168@gmail.com';
-    const scopeFilter = isSuper ? [] : [where('ownerUid', '==', workspaceUid)];
+    if (!authReady || !user) return;
+    const ownerFilter = [where('ownerUid', '==', user.uid)];
 
     const unsubBots = onSnapshot(
-      query(collection(db, 'bots'), ...scopeFilter),
+      query(collection(db, 'bots'), ...ownerFilter),
       (snap) => {
         setBots(snap.docs.map((d) => d.data() as BotRecord));
       },
@@ -316,7 +975,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     const unsubCustomers = onSnapshot(
-      query(collection(db, 'customers'), ...scopeFilter),
+      query(collection(db, 'customers'), ...ownerFilter),
       (snap) => {
         const list = snap.docs.map((d) => d.data() as CustomerRecord);
         list.sort((a, b) =>
@@ -332,7 +991,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const unsubMessages = onSnapshot(
       query(
         collection(db, 'messages'),
-        ...scopeFilter,
+        ...ownerFilter,
         orderBy('createdAt', 'desc'),
         limit(400)
       ),
@@ -347,15 +1006,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           for (const change of snap.docChanges()) {
             if (change.type === 'added') {
               const m = change.doc.data() as MessageRecord;
-              if (
-                m.direction === 'incoming' &&
-                !soundedMessageIdsRef.current.has(m.id)
-              ) {
+              if (m.direction === 'incoming' && !soundedMessageIdsRef.current.has(m.id)) {
                 soundedMessageIdsRef.current.add(m.id);
                 if (settingsRef.current.soundEnabled) {
                   const tone =
                     m.platform === 'viber'
                       ? settingsRef.current.viberTone
+                      : m.platform === 'facebook'
+                      ? settingsRef.current.facebookTone || 'messenger_pop'
                       : settingsRef.current.telegramTone;
                   audioNotifier.playNotification(
                     m.platform,
@@ -364,8 +1022,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   );
                   if (settingsRef.current.browserNotificationsEnabled) {
                     const cust = customersRef.current.find((c) => c.id === m.customerId);
+                    const pLabel =
+                      m.platform === 'viber'
+                        ? 'Viber'
+                        : m.platform === 'facebook'
+                        ? 'Facebook'
+                        : 'Telegram';
                     audioNotifier.sendBrowserNotification(
-                      `FOREVER BOT · ${m.platform === 'viber' ? 'Viber' : 'Telegram'} (${cust?.displayName || 'Customer'})`,
+                      `FOREVER BOT · ${pLabel} (${cust?.displayName || 'Customer'})`,
                       (m.text || '').slice(0, 140)
                     );
                   }
@@ -382,7 +1046,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const unsubBroadcasts = onSnapshot(
       query(
         collection(db, 'broadcasts'),
-        ...scopeFilter,
+        ...ownerFilter,
         orderBy('createdAt', 'desc'),
         limit(100)
       ),
@@ -393,21 +1057,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     const unsubFlows = onSnapshot(
-      query(collection(db, 'flows'), ...scopeFilter),
+      query(collection(db, 'flows'), ...ownerFilter),
       (snap) => {
         setFlows(snap.docs.map((d) => d.data() as FlowRecord));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'flows')
     );
 
-    const settingsId = `settings_${workspaceUid.replace(/[^a-zA-Z0-9_\-]/g, '_')}`;
+    const settingsId = `settings_${user.uid.replace(/[^a-zA-Z0-9_\-]/g, '_')}`;
     const unsubSettings = onSnapshot(
       doc(db, 'settings', settingsId),
       (snap) => {
         if (snap.exists()) {
           setSettings({ ...DEFAULT_SETTINGS, ...(snap.data() as AppSettingsRecord) });
         } else {
-          setSettings({ ...DEFAULT_SETTINGS, id: settingsId, ownerUid: workspaceUid });
+          setSettings({ ...DEFAULT_SETTINGS, id: settingsId, ownerUid: user.uid });
         }
       },
       (err) => handleFirestoreError(err, OperationType.GET, `settings/${settingsId}`)
@@ -416,7 +1080,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const unsubErrorLogs = onSnapshot(
       query(
         collection(db, 'error_logs'),
-        ...scopeFilter,
+        ...ownerFilter,
         orderBy('createdAt', 'desc'),
         limit(100)
       ),
@@ -435,16 +1099,29 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubSettings();
       unsubErrorLogs();
     };
-  }, [authReady, user?.email, workspaceUid]);
+  }, [authReady, user]);
 
-  // Bootstrap server vault from Firestore on load/redeploy
+  const botsSyncSignature = useMemo(
+    () =>
+      bots
+        .map((b) => `${b.id}:${b.status}:${b.syncMode || ''}:${(b.encryptedToken || '').slice(0, 12)}`)
+        .join('|'),
+    [bots]
+  );
+
+  // Bootstrap server vault from Firestore on login/redeploy or bot changes
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || !user) return;
+    if (maintenanceConfig.enabled && !isAdmin) return;
     const timer = setTimeout(async () => {
       try {
         const res = await authFetch('/api/sync/bootstrap', {
           method: 'POST',
-          body: JSON.stringify({ bots: botsRef.current, flows: flowsRef.current }),
+          body: JSON.stringify({
+            bots: botsRef.current,
+            flows: flowsRef.current,
+            userProfile: userProfileRef.current || undefined,
+          }),
         });
         if (!res.ok) return;
         const data = await parseApiJson<{
@@ -471,13 +1148,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } catch (err) {
         console.warn('Bootstrap sync notice:', err);
       }
-    }, 500);
+    }, 450);
     return () => clearTimeout(timer);
-  }, [authReady, bots.length, persistPendingSyncEvent]);
+  }, [
+    authReady,
+    user,
+    isAdmin,
+    maintenanceConfig.enabled,
+    botsSyncSignature,
+    userProfile?.expiresAt,
+    persistPendingSyncEvent,
+  ]);
 
-  // Real-time WebSocket connection (gracefully stops retries on serverless platforms like Vercel)
+  // Authenticated Real-time WebSocket connection
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || !user) return;
+    if (maintenanceConfig.enabled && !isAdmin) return;
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
@@ -486,10 +1172,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const connect = async () => {
       if (disposed) return;
       try {
-        const token = user ? await user.getIdToken() : '';
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-        ws = new WebSocket(`${proto}//${window.location.host}/ws${qs}`);
+        const token = await user.getIdToken();
+        ws = new WebSocket(resolveWsUrl(`/ws?token=${encodeURIComponent(token)}`));
         let didOpen = false;
 
         ws.onopen = () => {
@@ -504,7 +1188,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             failedWithoutOpen += 1;
           }
           if (failedWithoutOpen >= 2) {
-            // Serverless host (e.g. Vercel): rely on Firestore real-time onSnapshot + /api/sync/poll
             return;
           }
           reconnectTimer = setTimeout(connect, 3000);
@@ -579,6 +1262,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               if (d.completedAt) {
                 updatePayload.completedAt = String(d.completedAt);
               }
+              if (Array.isArray(d.deliveryReport)) {
+                updatePayload.deliveryReport = d.deliveryReport.slice(0, 100);
+              }
               await updateDoc(bcRef, updatePayload).catch(() => {});
             } else if (msg.type === 'flow:executed' && msg.data) {
               await persistPendingSyncEvent(
@@ -624,64 +1310,122 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [authReady, user, persistPendingSyncEvent]);
+  }, [authReady, user, isAdmin, maintenanceConfig.enabled, persistPendingSyncEvent]);
 
-  // Serverless Telegram polling fallback when WebSocket is not connected (e.g., on Vercel)
+  const syncMessagesNow = useCallback(async () => {
+    const pollingBots = botsRef.current.filter(
+      (b) =>
+        b.platform === 'telegram' &&
+        b.status === 'connected' &&
+        b.syncMode === 'polling' &&
+        b.encryptedToken
+    );
+
+    const res = await authFetch('/api/sync/poll', {
+      method: 'POST',
+      body: JSON.stringify({
+        bots: pollingBots,
+        flows: flowsRef.current,
+        offsets: telegramOffsetsRef.current,
+      }),
+    });
+    if (!res.ok) {
+      return { processedCount: 0, pendingCount: 0 };
+    }
+    const data = await parseApiJson<{
+      ok?: boolean;
+      processedCount?: number;
+      offsets?: Record<string, number>;
+      pendingEvents?: PendingSyncEvent[];
+    }>(res);
+    if (data.offsets) {
+      telegramOffsetsRef.current = {
+        ...telegramOffsetsRef.current,
+        ...data.offsets,
+      };
+    }
+
+    const pending = data.pendingEvents || [];
+    if (pending.length > 0) {
+      const ackIds: string[] = [];
+      for (const evt of pending) {
+        try {
+          await persistPendingSyncEvent(evt, true);
+          ackIds.push(evt.id);
+        } catch (err) {
+          console.error('Failed persisting polled sync event:', err);
+        }
+      }
+      if (ackIds.length > 0) {
+        await authFetch('/api/sync/ack', {
+          method: 'POST',
+          body: JSON.stringify({ eventIds: ackIds }),
+        }).catch(() => {});
+      }
+    }
+
+    return {
+      processedCount: Number(data.processedCount || 0),
+      pendingCount: pending.length,
+    };
+  }, [persistPendingSyncEvent]);
+
+  // Background polling & pending event drain whenever WebSocket is unavailable
   useEffect(() => {
-    if (!authReady || wsConnected) return;
+    if (!authReady || !user || wsConnected) return;
+    if (maintenanceConfig.enabled && !isAdmin) return;
     let active = true;
     let inFlight = false;
 
-    const timer = setInterval(async () => {
-      if (!active || inFlight) return;
-      const pollingBots = botsRef.current.filter(
-        (b) =>
-          b.platform === 'telegram' &&
-          b.status === 'connected' &&
-          b.syncMode === 'polling' &&
-          b.encryptedToken
-      );
-      if (pollingBots.length === 0) return;
-
+    const runPoll = async () => {
+      if (!active || inFlight || botsRef.current.length === 0) return;
       inFlight = true;
       try {
-        const res = await authFetch('/api/sync/poll', {
-          method: 'POST',
-          body: JSON.stringify({
-            bots: pollingBots,
-            flows: flowsRef.current,
-            offsets: telegramOffsetsRef.current,
-          }),
-        });
-        if (res.ok) {
-          const data = await parseApiJson<{
-            ok?: boolean;
-            offsets?: Record<string, number>;
-          }>(res);
-          if (data.offsets) {
-            telegramOffsetsRef.current = {
-              ...telegramOffsetsRef.current,
-              ...data.offsets,
-            };
-          }
-        }
+        await syncMessagesNow();
       } catch {
-        // Ignore transient network poll errors
+        // Ignore
       } finally {
         inFlight = false;
       }
-    }, 4000);
+    };
+
+    void runPoll();
+    const timer = setInterval(runPoll, 3500);
 
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [authReady, wsConnected]);
+  }, [authReady, user, isAdmin, maintenanceConfig.enabled, wsConnected, syncMessagesNow]);
+
+  // Persistent Validated Image Asset Upload (Bank logos, Payment screenshots, Maintenance assets)
+  const uploadImageAsset = useCallback(async (file: File, purpose: MediaAssetPurpose) => {
+    const prepared = await prepareImageForAssetUpload(file);
+    const res = await authFetch('/api/assets/upload', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...prepared,
+        purpose,
+      }),
+    });
+    const data = await parseApiJson<{ ok?: boolean; url?: string; error?: string }>(res);
+    if (!res.ok || !data.ok || !data.url) {
+      throw new Error(data.error || 'Image upload failed.');
+    }
+    return data.url;
+  }, []);
 
   // CRUD methods
   const upsertBot = useCallback(async (bot: BotRecord, isNew: boolean) => {
     const uid = workspaceUidRef.current;
+    if (!uid) throw new Error('Please sign in first.');
     const botRef = doc(db, 'bots', bot.id);
+    const defaultPerms = {
+      allowBroadcast: true,
+      allowFlows: bot.platform === 'facebook' ? false : true,
+      allowMedia: true,
+      autoCreateCustomer: true,
+    };
     try {
       if (isNew) {
         await setDoc(botRef, {
@@ -694,17 +1438,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           tokenMasked: bot.tokenMasked || '',
           botUsername: bot.botUsername || '',
           botPlatformId: bot.botPlatformId || '',
+          avatarUrl: (bot.avatarUrl || '').slice(0, 1024),
+          pageCategory: (bot.pageCategory || '').slice(0, 160),
+          oauthConnectedAt: (bot.oauthConnectedAt || '').slice(0, 64),
+          grantedScopes: Array.isArray(bot.grantedScopes) ? bot.grantedScopes.slice(0, 25) : [],
+          webhookSubscribed: Boolean(bot.webhookSubscribed),
           webhookUrl: bot.webhookUrl || '',
           webhookStatus: bot.webhookStatus || 'unset',
-          syncMode: bot.syncMode || (bot.platform === 'viber' ? 'webhook' : 'polling'),
+          syncMode:
+            bot.syncMode ||
+            (bot.platform === 'viber' || bot.platform === 'facebook' ? 'webhook' : 'polling'),
           lastSyncAt: bot.lastSyncAt || '',
           lastError: bot.lastError || '',
-          permissions: bot.permissions || {
-            allowBroadcast: true,
-            allowFlows: true,
-            allowMedia: true,
-            autoCreateCustomer: true,
-          },
+          healthStatus: bot.healthStatus || (bot.status === 'connected' ? 'connected' : 'disconnected'),
+          lastCheckedAt: bot.lastCheckedAt || bot.lastSyncAt || '',
+          healthErrorDetails: bot.healthErrorDetails || '',
+          permissions: bot.permissions || defaultPerms,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -716,17 +1465,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           tokenMasked: bot.tokenMasked || '',
           botUsername: bot.botUsername || '',
           botPlatformId: bot.botPlatformId || '',
+          avatarUrl: (bot.avatarUrl || '').slice(0, 1024),
+          pageCategory: (bot.pageCategory || '').slice(0, 160),
+          oauthConnectedAt: (bot.oauthConnectedAt || '').slice(0, 64),
+          grantedScopes: Array.isArray(bot.grantedScopes) ? bot.grantedScopes.slice(0, 25) : [],
+          webhookSubscribed: Boolean(bot.webhookSubscribed),
           webhookUrl: bot.webhookUrl || '',
           webhookStatus: bot.webhookStatus || 'unset',
-          syncMode: bot.syncMode || (bot.platform === 'viber' ? 'webhook' : 'polling'),
+          syncMode:
+            bot.syncMode ||
+            (bot.platform === 'viber' || bot.platform === 'facebook' ? 'webhook' : 'polling'),
           lastSyncAt: bot.lastSyncAt || '',
           lastError: bot.lastError || '',
-          permissions: bot.permissions || {
-            allowBroadcast: true,
-            allowFlows: true,
-            allowMedia: true,
-            autoCreateCustomer: true,
-          },
+          healthStatus: bot.healthStatus || (bot.status === 'connected' ? 'connected' : 'disconnected'),
+          lastCheckedAt: bot.lastCheckedAt || bot.lastSyncAt || '',
+          healthErrorDetails: bot.healthErrorDetails || '',
+          permissions: bot.permissions || defaultPerms,
           updatedAt: serverTimestamp(),
         });
       }
@@ -743,6 +1497,159 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       handleFirestoreError(err, OperationType.DELETE, `bots/${botId}`);
     }
   }, []);
+
+  const refreshFacebookStatus = useCallback(async (): Promise<FacebookConnectionStatus | null> => {
+    if (!workspaceUidRef.current) return null;
+    setFacebookStatusLoading(true);
+    try {
+      const res = await authFetch('/api/facebook/status');
+      const data = await parseApiJson<{
+        ok?: boolean;
+        status?: FacebookConnectionStatus;
+        error?: string;
+      }>(res);
+      if (res.ok && data.ok && data.status) {
+        setFacebookStatus(data.status);
+        return data.status;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      setFacebookStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    if (maintenanceConfig.enabled && !isAdmin) return;
+    void refreshFacebookStatus();
+  }, [authReady, user, isAdmin, maintenanceConfig.enabled, botsSyncSignature, refreshFacebookStatus]);
+
+  const getFacebookOAuthUrl = useCallback(async () => {
+    const res = await authFetch('/api/facebook/oauth/url');
+    const data = await parseApiJson<{
+      ok?: boolean;
+      url?: string;
+      redirectUri?: string;
+      error?: string;
+    }>(res);
+    if (!res.ok || !data.ok || !data.url) {
+      throw new Error(data.error || 'Failed to generate Facebook authorization URL.');
+    }
+    return { url: data.url, redirectUri: data.redirectUri || '' };
+  }, []);
+
+  const syncFacebookPages = useCallback(async () => {
+    const res = await authFetch('/api/facebook/pages/sync', { method: 'POST' });
+    const data = await parseApiJson<{
+      ok?: boolean;
+      status?: FacebookConnectionStatus;
+      updatedBots?: BotRecord[];
+      error?: string;
+    }>(res);
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Failed to sync Facebook Pages.');
+    }
+    if (Array.isArray(data.updatedBots)) {
+      for (const updatedBot of data.updatedBots) {
+        const exists = botsRef.current.some((b) => b.id === updatedBot.id);
+        if (exists) {
+          await upsertBot(updatedBot, false);
+        }
+      }
+    }
+    if (data.status) {
+      setFacebookStatus(data.status);
+      return data.status;
+    }
+    return await refreshFacebookStatus();
+  }, [upsertBot, refreshFacebookStatus]);
+
+  const connectFacebookPage = useCallback(
+    async (pageId: string) => {
+      const res = await authFetch('/api/facebook/pages/connect', {
+        method: 'POST',
+        body: JSON.stringify({ pageId }),
+      });
+      const data = await parseApiJson<{
+        ok?: boolean;
+        bot?: BotRecord;
+        webhookSubscribed?: boolean;
+        warning?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok || !data.bot) {
+        throw new Error(data.error || 'Failed to connect Facebook Page.');
+      }
+      const existingSnap = await getDoc(doc(db, 'bots', data.bot.id));
+      await upsertBot(data.bot, !existingSnap.exists());
+      await refreshFacebookStatus();
+      return {
+        bot: data.bot,
+        webhookSubscribed: Boolean(data.webhookSubscribed),
+        warning: data.warning,
+      };
+    },
+    [upsertBot, refreshFacebookStatus]
+  );
+
+  const disconnectFacebookPage = useCallback(
+    async (botId: string) => {
+      const res = await authFetch(`/api/facebook/pages/${encodeURIComponent(botId)}/disconnect`, {
+        method: 'POST',
+      });
+      const data = await parseApiJson<{
+        ok?: boolean;
+        bot?: BotRecord;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok || !data.bot) {
+        throw new Error(data.error || 'Failed to disconnect Facebook Page.');
+      }
+      const existingSnap = await getDoc(doc(db, 'bots', data.bot.id));
+      await upsertBot(data.bot, !existingSnap.exists());
+      await refreshFacebookStatus();
+      return data.bot;
+    },
+    [upsertBot, refreshFacebookStatus]
+  );
+
+  const reconnectFacebookPage = useCallback(
+    async (botId: string) => {
+      const res = await authFetch(`/api/facebook/pages/${encodeURIComponent(botId)}/reconnect`, {
+        method: 'POST',
+      });
+      const data = await parseApiJson<{
+        ok?: boolean;
+        bot?: BotRecord;
+        webhookSubscribed?: boolean;
+        warning?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok || !data.bot) {
+        throw new Error(data.error || 'Failed to reconnect Facebook Page.');
+      }
+      const existingSnap = await getDoc(doc(db, 'bots', data.bot.id));
+      await upsertBot(data.bot, !existingSnap.exists());
+      await refreshFacebookStatus();
+      return {
+        bot: data.bot,
+        webhookSubscribed: Boolean(data.webhookSubscribed),
+        warning: data.warning,
+      };
+    },
+    [upsertBot, refreshFacebookStatus]
+  );
+
+  const disconnectFacebookAccount = useCallback(async () => {
+    const res = await authFetch('/api/facebook/disconnect-account', { method: 'POST' });
+    const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Failed to disconnect Facebook account.');
+    }
+    await refreshFacebookStatus();
+  }, [refreshFacebookStatus]);
 
   const renameCustomer = useCallback(async (customerId: string, displayName: string) => {
     const clean = displayName.trim().slice(0, 160);
@@ -770,6 +1677,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const saveMessage = useCallback(async (msg: MessageRecord) => {
     const uid = workspaceUidRef.current;
+    if (!uid) throw new Error('Please sign in first.');
     try {
       await setDoc(doc(db, 'messages', msg.id), {
         id: msg.id,
@@ -804,6 +1712,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const createBroadcast = useCallback(async (bc: BroadcastRecord) => {
     const uid = workspaceUidRef.current;
+    if (!uid) throw new Error('Please sign in first.');
     try {
       await setDoc(doc(db, 'broadcasts', bc.id), {
         id: bc.id,
@@ -812,12 +1721,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         botId: bc.botId,
         platform: bc.platform,
         messageType: bc.messageType,
+        messagingTag: bc.messagingTag || 'RESPONSE',
         text: (bc.text || '').slice(0, 4000),
         mediaUrl: bc.mediaUrl || '',
         dedupeKey: bc.dedupeKey || '',
         totalTargets: bc.totalTargets,
         successCount: bc.successCount,
         failedCount: bc.failedCount,
+        deliveryReport: Array.isArray(bc.deliveryReport) ? bc.deliveryReport.slice(0, 100) : [],
         status: bc.status,
         startedAt: bc.startedAt || new Date().toISOString(),
         completedAt: bc.completedAt || '',
@@ -831,6 +1742,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const saveFlow = useCallback(async (flow: FlowRecord, isNew: boolean) => {
     const uid = workspaceUidRef.current;
+    if (!uid) throw new Error('Please sign in first.');
     const flowRef = doc(db, 'flows', flow.id);
     try {
       if (isNew) {
@@ -881,9 +1793,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         isActive,
         updatedAt: serverTimestamp(),
       });
-      const nextFlows = flowsRef.current.map((f) =>
-        f.id === flowId ? { ...f, isActive } : f
-      );
+      const nextFlows = flowsRef.current.map((f) => (f.id === flowId ? { ...f, isActive } : f));
       authFetch('/api/sync/flows', {
         method: 'POST',
         body: JSON.stringify({ flows: nextFlows }),
@@ -908,6 +1818,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const saveSettings = useCallback(async (partial: Partial<AppSettingsRecord>) => {
     const uid = workspaceUidRef.current;
+    if (!uid) throw new Error('Please sign in first.');
     const settingsId = `settings_${uid.replace(/[^a-zA-Z0-9_\-]/g, '_')}`;
     const merged = { ...settingsRef.current, ...partial };
     try {
@@ -920,10 +1831,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           volume: Math.min(Math.max(Math.round(merged.volume), 0), 100),
           viberTone: merged.viberTone,
           telegramTone: merged.telegramTone,
+          facebookTone: merged.facebookTone || 'messenger_pop',
           browserNotificationsEnabled: merged.browserNotificationsEnabled,
           platformName: merged.platformName.slice(0, 100),
           defaultWebhookBaseUrl: merged.defaultWebhookBaseUrl.slice(0, 512),
-          broadcastRateLimitMs: Math.min(Math.max(Math.round(merged.broadcastRateLimitMs), 80), 10000),
+          broadcastRateLimitMs: Math.min(
+            Math.max(Math.round(merged.broadcastRateLimitMs), 80),
+            10000
+          ),
           broadcastRequireConfirm: merged.broadcastRequireConfirm,
           updatedAt: serverTimestamp(),
         },
@@ -934,6 +1849,584 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
+  const savePricingConfig = useCallback(
+    async (cfg: PricingConfigRecord) => {
+      try {
+        await setDoc(doc(db, 'platform_config', 'pricing'), {
+          id: 'pricing',
+          headline: cfg.headline.trim().slice(0, 140) || 'FOREVER BOT',
+          caption: cfg.caption.trim().slice(0, 1200) || DEFAULT_PRICING_CONFIG.caption,
+          currency: (cfg.currency || 'MMK').trim().slice(0, 24),
+          contactText: (cfg.contactText || '').trim().slice(0, 400),
+          defaultTrialDays: Math.min(Math.max(Math.round(cfg.defaultTrialDays || 0), 0), 365),
+          plans: (cfg.plans || []).slice(0, 6).map((p) => {
+            const viber = normalizePlatformBots(p.maxViberBots, DEFAULT_MAX_VIBER_BOTS);
+            const tg = normalizePlatformBots(p.maxTelegramBots, DEFAULT_MAX_TELEGRAM_BOTS);
+            const fb = normalizePlatformBots(p.maxFacebookPages, DEFAULT_MAX_FACEBOOK_PAGES);
+            const maxBots = normalizeMaxBots(p.maxBots ?? viber + tg + fb, viber + tg + fb);
+            return {
+              id: p.id,
+              name: p.name.trim().slice(0, 80),
+              priceText: p.priceText.trim().slice(0, 60),
+              priceAmount: parsePriceAmount(p.priceAmount ?? p.priceText),
+              durationDays: Math.max(0, Math.round(Number(p.durationDays) || 0)),
+              maxViberBots: viber,
+              maxTelegramBots: tg,
+              maxFacebookPages: fb,
+              maxBots: Math.max(1, maxBots),
+              badge: (p.badge || '').trim().slice(0, 32),
+              features: p.features.trim().slice(0, 300),
+            };
+          }),
+          updatedAt: serverTimestamp(),
+        });
+        await postAdminAudit(
+          'PRICING_UPDATED',
+          'subscription',
+          `Updated ${cfg.plans?.length || 0} subscription plans & captions`,
+          'pricing'
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'platform_config/pricing');
+      }
+    },
+    [postAdminAudit]
+  );
+
+  const saveMaintenanceConfig = useCallback(async (cfg: MaintenanceConfigRecord) => {
+    const res = await authFetch('/api/admin/maintenance', {
+      method: 'POST',
+      body: JSON.stringify(cfg),
+    });
+    const data = await parseApiJson<{
+      ok?: boolean;
+      maintenance?: MaintenanceConfigRecord;
+      error?: string;
+    }>(res);
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Failed to save maintenance settings.');
+    }
+    if (data.maintenance) {
+      setMaintenanceConfig({ ...DEFAULT_MAINTENANCE_CONFIG, ...data.maintenance });
+    }
+  }, []);
+
+  const saveBankAccount = useCallback(
+    async (bank: BankAccountRecord, isNew: boolean) => {
+      const bankId =
+        bank.id || `bank_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        const ref = doc(db, 'bank_accounts', bankId);
+        const priceInt = Math.max(0, Math.round(Number(bank.price) || 0));
+        if (isNew) {
+          await setDoc(ref, {
+            id: bankId,
+            bankName: bank.bankName.trim().slice(0, 120),
+            logoUrl: (bank.logoUrl || '').trim().slice(0, 1024),
+            accountName: bank.accountName.trim().slice(0, 160),
+            accountNumber: bank.accountNumber.trim().slice(0, 120),
+            caption: (bank.caption || '').trim().slice(0, 500),
+            instructions: (bank.instructions || '').trim().slice(0, 1200),
+            subscriptionLevel: (bank.subscriptionLevel || 'All Plans').trim().slice(0, 80),
+            price: priceInt,
+            priceText: (bank.priceText || `${priceInt.toLocaleString()} MMK`).slice(0, 80),
+            isActive: Boolean(bank.isActive),
+            sortOrder: Math.max(0, Math.round(Number(bank.sortOrder) || 0)),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(ref, {
+            bankName: bank.bankName.trim().slice(0, 120),
+            logoUrl: (bank.logoUrl || '').trim().slice(0, 1024),
+            accountName: bank.accountName.trim().slice(0, 160),
+            accountNumber: bank.accountNumber.trim().slice(0, 120),
+            caption: (bank.caption || '').trim().slice(0, 500),
+            instructions: (bank.instructions || '').trim().slice(0, 1200),
+            subscriptionLevel: (bank.subscriptionLevel || 'All Plans').trim().slice(0, 80),
+            price: priceInt,
+            priceText: (bank.priceText || `${priceInt.toLocaleString()} MMK`).slice(0, 80),
+            isActive: Boolean(bank.isActive),
+            sortOrder: Math.max(0, Math.round(Number(bank.sortOrder) || 0)),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await postAdminAudit(
+          isNew ? 'BANK_CREATED' : 'BANK_UPDATED',
+          'bank',
+          `${isNew ? 'Added' : 'Updated'} payment bank "${bank.bankName}" (${bank.accountNumber})`,
+          bankId
+        );
+      } catch (err) {
+        handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, `bank_accounts/${bankId}`);
+      }
+    },
+    [postAdminAudit]
+  );
+
+  const toggleBankAccount = useCallback(
+    async (bankId: string, isActive: boolean) => {
+      try {
+        await updateDoc(doc(db, 'bank_accounts', bankId), {
+          isActive,
+          updatedAt: serverTimestamp(),
+        });
+        await postAdminAudit(
+          isActive ? 'BANK_ENABLED' : 'BANK_DISABLED',
+          'bank',
+          `${isActive ? 'Enabled' : 'Disabled'} bank account ${bankId}`,
+          bankId
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `bank_accounts/${bankId}`);
+      }
+    },
+    [postAdminAudit]
+  );
+
+  const deleteBankAccount = useCallback(
+    async (bankId: string) => {
+      try {
+        await deleteDoc(doc(db, 'bank_accounts', bankId));
+        await postAdminAudit('BANK_DELETED', 'bank', `Deleted bank account ${bankId}`, bankId);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `bank_accounts/${bankId}`);
+      }
+    },
+    [postAdminAudit]
+  );
+
+  const submitPaymentRequest = useCallback(
+    async (payload: {
+      accountId: string;
+      amount: number;
+      bankId?: string;
+      bankType: string;
+      transactionId: string;
+      screenshotUrl: string;
+      subscriptionLevelId?: string;
+      subscriptionLevel: string;
+    }) => {
+      const uid = workspaceUidRef.current;
+      const email = user?.email || '';
+      if (!uid || !email) throw new Error('Please sign in before submitting a payment.');
+
+      const matchedPlan = pricingRef.current.plans.find(
+        (p) =>
+          (payload.subscriptionLevelId && p.id === payload.subscriptionLevelId) ||
+          p.name.toLowerCase() === payload.subscriptionLevel.toLowerCase()
+      );
+      const viberBots = matchedPlan
+        ? normalizePlatformBots(matchedPlan.maxViberBots, DEFAULT_MAX_VIBER_BOTS)
+        : DEFAULT_MAX_VIBER_BOTS;
+      const tgBots = matchedPlan
+        ? normalizePlatformBots(matchedPlan.maxTelegramBots, DEFAULT_MAX_TELEGRAM_BOTS)
+        : DEFAULT_MAX_TELEGRAM_BOTS;
+      const fbPages = matchedPlan
+        ? normalizePlatformBots(matchedPlan.maxFacebookPages, DEFAULT_MAX_FACEBOOK_PAGES)
+        : DEFAULT_MAX_FACEBOOK_PAGES;
+
+      const payId = `pay_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const amountInt = Math.max(1, Math.round(Number(payload.amount) || 0));
+
+      try {
+        await setDoc(doc(db, 'payment_requests', payId), {
+          id: payId,
+          uid,
+          userEmail: email.toLowerCase(),
+          accountId: payload.accountId.trim().slice(0, 160),
+          amount: amountInt,
+          currency: pricingRef.current.currency || 'MMK',
+          bankId: (payload.bankId || '').slice(0, 128),
+          bankType: payload.bankType.trim().slice(0, 120),
+          transactionId: payload.transactionId.trim().slice(0, 160),
+          screenshotUrl: payload.screenshotUrl.trim().slice(0, 1024),
+          subscriptionLevelId: (matchedPlan?.id || payload.subscriptionLevelId || '').slice(0, 80),
+          subscriptionLevel: (matchedPlan?.name || payload.subscriptionLevel).slice(0, 80),
+          durationDays: matchedPlan?.durationDays ?? 30,
+          maxViberBots: viberBots,
+          maxTelegramBots: tgBots,
+          maxFacebookPages: fbPages,
+          status: 'pending',
+          adminNote: '',
+          reviewedBy: '',
+          reviewedAt: '',
+          createdAtIso: new Date().toISOString(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `payment_requests/${payId}`);
+      }
+    },
+    [user?.email]
+  );
+
+  const reviewPaymentRequest = useCallback(
+    async (paymentId: string, decision: 'approved' | 'rejected', adminNote = '') => {
+      const res = await authFetch(`/api/admin/payments/${encodeURIComponent(paymentId)}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, adminNote }),
+      });
+      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `Failed to ${decision} payment request.`);
+      }
+      await refreshAdminSecurityData();
+    },
+    [refreshAdminSecurityData]
+  );
+
+  const saveAdminContact = useCallback(
+    async (contact: AdminContactRecord, isNew: boolean) => {
+      const contactId =
+        contact.id || `cnt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        const ref = doc(db, 'admin_contacts', contactId);
+        if (isNew) {
+          await setDoc(ref, {
+            id: contactId,
+            platform: contact.platform,
+            contactName: contact.contactName.trim().slice(0, 120),
+            value: contact.value.trim().slice(0, 256),
+            description: (contact.description || '').trim().slice(0, 500),
+            isActive: Boolean(contact.isActive),
+            sortOrder: Math.max(0, Math.round(Number(contact.sortOrder) || 0)),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(ref, {
+            platform: contact.platform,
+            contactName: contact.contactName.trim().slice(0, 120),
+            value: contact.value.trim().slice(0, 256),
+            description: (contact.description || '').trim().slice(0, 500),
+            isActive: Boolean(contact.isActive),
+            sortOrder: Math.max(0, Math.round(Number(contact.sortOrder) || 0)),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await postAdminAudit(
+          isNew ? 'CONTACT_CREATED' : 'CONTACT_UPDATED',
+          'contact',
+          `${isNew ? 'Added' : 'Updated'} ${contact.platform} contact "${contact.contactName}"`,
+          contactId
+        );
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          isNew ? OperationType.CREATE : OperationType.UPDATE,
+          `admin_contacts/${contactId}`
+        );
+      }
+    },
+    [postAdminAudit]
+  );
+
+  const toggleAdminContact = useCallback(
+    async (contactId: string, isActive: boolean) => {
+      try {
+        await updateDoc(doc(db, 'admin_contacts', contactId), {
+          isActive,
+          updatedAt: serverTimestamp(),
+        });
+        await postAdminAudit(
+          isActive ? 'CONTACT_ENABLED' : 'CONTACT_DISABLED',
+          'contact',
+          `${isActive ? 'Shown' : 'Hidden'} contact ${contactId}`,
+          contactId
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `admin_contacts/${contactId}`);
+      }
+    },
+    [postAdminAudit]
+  );
+
+  const deleteAdminContact = useCallback(
+    async (contactId: string) => {
+      try {
+        await deleteDoc(doc(db, 'admin_contacts', contactId));
+        await postAdminAudit(
+          'CONTACT_DELETED',
+          'contact',
+          `Deleted contact ${contactId}`,
+          contactId
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `admin_contacts/${contactId}`);
+      }
+    },
+    [postAdminAudit]
+  );
+
+  const runBotHealthCheck = useCallback(async (botId: string) => {
+    const res = await authFetch(`/api/admin/bots/${encodeURIComponent(botId)}/health-check`, {
+      method: 'POST',
+    });
+    const data = await parseApiJson<{
+      ok?: boolean;
+      report?: BotTechnicalHealthReport;
+      error?: string;
+    }>(res);
+    if (!res.ok || !data.ok || !data.report) {
+      throw new Error(data.error || 'Bot health check failed.');
+    }
+    const report = data.report;
+    setAdminTechnicalBots((prev) =>
+      prev.map((b) =>
+        b.id === botId
+          ? {
+              ...b,
+              healthStatus: report.healthStatus,
+              lastCheckedAt: report.lastCheckedAt,
+              healthErrorDetails: report.errorDetails,
+            }
+          : b
+      )
+    );
+    return report;
+  }, []);
+
+  const runAllBotsHealthCheck = useCallback(async () => {
+    const res = await authFetch('/api/admin/bots/health-check-all', { method: 'POST' });
+    const data = await parseApiJson<{
+      ok?: boolean;
+      reports?: BotTechnicalHealthReport[];
+      error?: string;
+    }>(res);
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Bulk health check failed.');
+    }
+    await refreshAdminBots();
+    return data.reports || [];
+  }, [refreshAdminBots]);
+
+  const revokeUserSession = useCallback(
+    async (sessionId: string, targetUid?: string) => {
+      const res = await authFetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/revoke`, {
+        method: 'POST',
+        body: JSON.stringify({ targetUid }),
+      });
+      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Failed to revoke session.');
+      }
+      await refreshAdminSecurityData();
+    },
+    [refreshAdminSecurityData]
+  );
+
+  const updateUserSubscription = useCallback(
+    async (
+      targetUid: string,
+      updates: {
+        expiresAt?: string;
+        isLifetime?: boolean;
+        maxBots?: number;
+        maxViberBots?: number;
+        maxTelegramBots?: number;
+        maxFacebookPages?: number;
+        planName?: string;
+        planStartDate?: string;
+        role?: UserRole;
+        note?: string;
+      }
+    ) => {
+      try {
+        const userRef = doc(db, 'users', targetUid);
+        const snap = await getDoc(userRef);
+        if (!snap.exists()) throw new Error('User profile not found.');
+        const current = snap.data() as UserProfileRecord;
+
+        const payload: Record<string, unknown> = {
+          updatedAt: serverTimestamp(),
+        };
+        if (updates.expiresAt !== undefined) payload.expiresAt = updates.expiresAt;
+        if (updates.isLifetime !== undefined) payload.isLifetime = updates.isLifetime;
+        if (updates.maxViberBots !== undefined) {
+          payload.maxViberBots = normalizePlatformBots(
+            updates.maxViberBots,
+            DEFAULT_MAX_VIBER_BOTS
+          );
+        }
+        if (updates.maxTelegramBots !== undefined) {
+          payload.maxTelegramBots = normalizePlatformBots(
+            updates.maxTelegramBots,
+            DEFAULT_MAX_TELEGRAM_BOTS
+          );
+        }
+        if (updates.maxFacebookPages !== undefined) {
+          payload.maxFacebookPages = normalizePlatformBots(
+            updates.maxFacebookPages,
+            DEFAULT_MAX_FACEBOOK_PAGES
+          );
+        }
+        if (updates.maxBots !== undefined) {
+          payload.maxBots = Math.min(150, normalizeMaxBots(updates.maxBots, DEFAULT_MAX_BOTS));
+        } else if (
+          updates.maxViberBots !== undefined ||
+          updates.maxTelegramBots !== undefined ||
+          updates.maxFacebookPages !== undefined
+        ) {
+          const v =
+            updates.maxViberBots ?? current.maxViberBots ?? DEFAULT_MAX_VIBER_BOTS;
+          const t =
+            updates.maxTelegramBots ?? current.maxTelegramBots ?? DEFAULT_MAX_TELEGRAM_BOTS;
+          const fb =
+            updates.maxFacebookPages ?? current.maxFacebookPages ?? DEFAULT_MAX_FACEBOOK_PAGES;
+          payload.maxBots = Math.min(150, Math.max(1, v + t + fb));
+        }
+        if (updates.planName !== undefined) payload.planName = updates.planName.slice(0, 80);
+        if (updates.planStartDate !== undefined)
+          payload.planStartDate = updates.planStartDate.slice(0, 64);
+        if (updates.role !== undefined) payload.role = updates.role;
+        if (updates.note !== undefined) payload.note = updates.note.slice(0, 500);
+
+        await updateDoc(userRef, payload);
+
+        if (updates.role !== undefined) {
+          const adminRef = doc(db, 'admins', targetUid);
+          if (updates.role === 'admin' || updates.role === 'super_admin') {
+            await setDoc(adminRef, {
+              uid: targetUid,
+              email: current.email,
+              displayName: (current.displayName || 'Admin').slice(0, 120),
+              role: updates.role,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await deleteDoc(adminRef).catch(() => {});
+          }
+        }
+
+        const mergedProfile: UserProfileRecord = {
+          ...current,
+          ...updates,
+        };
+        authFetch('/api/sync/user-profile', {
+          method: 'POST',
+          body: JSON.stringify({ profile: mergedProfile }),
+        }).catch(() => {});
+
+        await postAdminAudit(
+          'USER_SUBSCRIPTION_UPDATED',
+          'user',
+          `Updated ${current.email}: plan=${updates.planName || current.planName}, expires=${updates.isLifetime ? 'lifetime' : updates.expiresAt || current.expiresAt}`,
+          targetUid
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+      }
+    },
+    [postAdminAudit]
+  );
+
+  const preassignUserByEmail = useCallback(
+    async (payload: {
+      email: string;
+      planName: string;
+      durationDays: number;
+      expiresAt: string;
+      isLifetime: boolean;
+      maxBots?: number;
+      maxViberBots?: number;
+      maxTelegramBots?: number;
+      maxFacebookPages?: number;
+      note?: string;
+    }) => {
+      const cleanEmail = payload.email.trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        throw new Error('Please enter a valid Gmail / email address.');
+      }
+      const inviteId = emailToInviteId(cleanEmail);
+      const maxViberBots = normalizePlatformBots(
+        payload.maxViberBots,
+        DEFAULT_MAX_VIBER_BOTS
+      );
+      const maxTelegramBots = normalizePlatformBots(
+        payload.maxTelegramBots,
+        DEFAULT_MAX_TELEGRAM_BOTS
+      );
+      const maxFacebookPages = normalizePlatformBots(
+        payload.maxFacebookPages,
+        DEFAULT_MAX_FACEBOOK_PAGES
+      );
+      const maxBots = Math.min(
+        150,
+        Math.max(
+          1,
+          normalizeMaxBots(
+            payload.maxBots ?? maxViberBots + maxTelegramBots + maxFacebookPages,
+            maxViberBots + maxTelegramBots + maxFacebookPages
+          )
+        )
+      );
+      try {
+        await setDoc(doc(db, 'preassigned_users', inviteId), {
+          id: inviteId,
+          email: cleanEmail,
+          planName: payload.planName.trim().slice(0, 80) || 'Custom Plan',
+          durationDays: Math.min(Math.max(Math.round(payload.durationDays), 0), 3650),
+          expiresAt: payload.expiresAt,
+          isLifetime: Boolean(payload.isLifetime),
+          maxBots,
+          maxViberBots,
+          maxTelegramBots,
+          maxFacebookPages,
+          note: (payload.note || '').slice(0, 500),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        const existingSnap = await getDocs(
+          query(collection(db, 'users'), where('email', '==', cleanEmail))
+        );
+        for (const docItem of existingSnap.docs) {
+          const existingUser = docItem.data() as UserProfileRecord;
+          await updateUserSubscription(existingUser.uid, {
+            expiresAt: payload.expiresAt,
+            isLifetime: payload.isLifetime,
+            maxBots,
+            maxViberBots,
+            maxTelegramBots,
+            maxFacebookPages,
+            planName: payload.planName,
+            planStartDate: new Date().toISOString(),
+            note: payload.note,
+          });
+        }
+        await postAdminAudit(
+          'PREASSIGN_USER_CREATED',
+          'user',
+          `Preassigned ${cleanEmail} -> ${payload.planName} (${maxViberBots} Viber / ${maxTelegramBots} TG / ${maxFacebookPages} FB)`,
+          inviteId
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `preassigned_users/${inviteId}`);
+      }
+    },
+    [updateUserSubscription, postAdminAudit]
+  );
+
+  const deletePreassignedUser = useCallback(
+    async (inviteId: string) => {
+      try {
+        await deleteDoc(doc(db, 'preassigned_users', inviteId));
+        await postAdminAudit(
+          'PREASSIGN_USER_DELETED',
+          'user',
+          `Deleted preassigned invite ${inviteId}`,
+          inviteId
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `preassigned_users/${inviteId}`);
+      }
+    },
+    [postAdminAudit]
+  );
+
   const logError = useCallback(
     async (
       source: ErrorLogRecord['source'],
@@ -943,6 +2436,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       severity: ErrorLogRecord['severity'] = 'error'
     ) => {
       const uid = workspaceUidRef.current;
+      if (!uid) return;
       const logId = `err_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       try {
         await setDoc(doc(db, 'error_logs', logId), {
@@ -973,7 +2467,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const value = useMemo<StoreContextValue>(
     () => ({
       user,
+      authReady,
+      profileReady,
       workspaceUid,
+      userProfile,
+      isAdmin,
+      isSuperAdmin,
+      subscriptionStatus,
+      pricingConfig,
+      maintenanceConfig,
+      allUsers,
+      preassignedUsers,
+      bankAccounts,
+      paymentRequests,
+      adminContacts,
+      adminTechnicalBots,
+      securityEvents,
+      userSessions,
+      adminAuditLogs,
+      toastAlerts,
+      sessionRevokedNotice,
+      clearSessionRevokedNotice,
+      dismissToastAlert,
       bots,
       customers,
       messages,
@@ -981,11 +2496,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       flows,
       settings,
       errorLogs,
+      facebookStatus,
+      facebookStatusLoading,
       wsConnected,
       audioUnlocked,
+      signOut,
       unlockAudio,
+      syncMessagesNow,
+      uploadImageAsset,
       upsertBot,
       deleteBot,
+      refreshFacebookStatus,
+      getFacebookOAuthUrl,
+      syncFacebookPages,
+      connectFacebookPage,
+      disconnectFacebookPage,
+      reconnectFacebookPage,
+      disconnectFacebookAccount,
       renameCustomer,
       markCustomerRead,
       saveMessage,
@@ -994,12 +2521,51 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       toggleFlowActive,
       deleteFlow,
       saveSettings,
+      savePricingConfig,
+      saveMaintenanceConfig,
+      saveBankAccount,
+      toggleBankAccount,
+      deleteBankAccount,
+      submitPaymentRequest,
+      reviewPaymentRequest,
+      saveAdminContact,
+      toggleAdminContact,
+      deleteAdminContact,
+      refreshAdminBots,
+      runBotHealthCheck,
+      runAllBotsHealthCheck,
+      refreshAdminSecurityData,
+      revokeUserSession,
+      updateUserSubscription,
+      preassignUserByEmail,
+      deletePreassignedUser,
       logError,
       clearErrorLog,
     }),
     [
       user,
+      authReady,
+      profileReady,
       workspaceUid,
+      userProfile,
+      isAdmin,
+      isSuperAdmin,
+      subscriptionStatus,
+      pricingConfig,
+      maintenanceConfig,
+      allUsers,
+      preassignedUsers,
+      bankAccounts,
+      paymentRequests,
+      adminContacts,
+      adminTechnicalBots,
+      securityEvents,
+      userSessions,
+      adminAuditLogs,
+      toastAlerts,
+      sessionRevokedNotice,
+      clearSessionRevokedNotice,
+      dismissToastAlert,
       bots,
       customers,
       messages,
@@ -1007,11 +2573,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       flows,
       settings,
       errorLogs,
+      facebookStatus,
+      facebookStatusLoading,
       wsConnected,
       audioUnlocked,
+      signOut,
       unlockAudio,
+      syncMessagesNow,
+      uploadImageAsset,
       upsertBot,
       deleteBot,
+      refreshFacebookStatus,
+      getFacebookOAuthUrl,
+      syncFacebookPages,
+      connectFacebookPage,
+      disconnectFacebookPage,
+      reconnectFacebookPage,
+      disconnectFacebookAccount,
       renameCustomer,
       markCustomerRead,
       saveMessage,
@@ -1020,6 +2598,24 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       toggleFlowActive,
       deleteFlow,
       saveSettings,
+      savePricingConfig,
+      saveMaintenanceConfig,
+      saveBankAccount,
+      toggleBankAccount,
+      deleteBankAccount,
+      submitPaymentRequest,
+      reviewPaymentRequest,
+      saveAdminContact,
+      toggleAdminContact,
+      deleteAdminContact,
+      refreshAdminBots,
+      runBotHealthCheck,
+      runAllBotsHealthCheck,
+      refreshAdminSecurityData,
+      revokeUserSession,
+      updateUserSubscription,
+      preassignUserByEmail,
+      deletePreassignedUser,
       logError,
       clearErrorLog,
     ]

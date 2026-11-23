@@ -10,6 +10,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import {
   audioNotifier,
+  type FacebookTone,
   type TelegramTone,
   type ViberTone,
 } from '../lib/audioNotifier';
@@ -37,9 +38,14 @@ export const NotificationSettingsPage: React.FC = () => {
     }
   };
 
-  const handleTestSound = async (platform: 'viber' | 'telegram') => {
+  const handleTestSound = async (platform: 'viber' | 'telegram' | 'facebook') => {
     await unlockAudio();
-    const tone = platform === 'viber' ? settings.viberTone : settings.telegramTone;
+    const tone =
+      platform === 'viber'
+        ? settings.viberTone
+        : platform === 'facebook'
+        ? settings.facebookTone || 'messenger_pop'
+        : settings.telegramTone;
     const ok = await audioNotifier.playNotification(platform, settings.volume, tone);
     if (!ok) {
       setSavedNotice('Click "Enable Sound" first so your browser allows audio playback.');
@@ -54,7 +60,7 @@ export const NotificationSettingsPage: React.FC = () => {
         await saveSettings({ browserNotificationsEnabled: true });
         await audioNotifier.sendBrowserNotification(
           'FOREVER BOT',
-          'Browser notifications are now active for incoming Viber and Telegram messages.'
+          'Browser notifications are now active for incoming Viber, Telegram, and Facebook Messenger messages.'
         );
       } else {
         setSavedNotice(`Browser permission state: ${perm}`);
@@ -65,7 +71,7 @@ export const NotificationSettingsPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-4xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
           <div>
@@ -146,19 +152,19 @@ export const NotificationSettingsPage: React.FC = () => {
         </div>
 
         {/* Platform-Specific Sounds */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
           <div className="rounded-xl border border-[#D4AF37]/25 bg-[#0B0608] p-5 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold text-[#FAF7F2]">
                 Viber Notification Sound
               </h3>
               <button
                 type="button"
                 onClick={() => handleTestSound('viber')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-3 py-1.5 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-2.5 py-1.5 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer shrink-0"
               >
                 <Play className="w-3.5 h-3.5" />
-                Test Viber Sound
+                Test
               </button>
             </div>
             <select
@@ -173,17 +179,17 @@ export const NotificationSettingsPage: React.FC = () => {
           </div>
 
           <div className="rounded-xl border border-[#D4AF37]/25 bg-[#0B0608] p-5 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold text-[#FAF7F2]">
                 Telegram Notification Sound
               </h3>
               <button
                 type="button"
                 onClick={() => handleTestSound('telegram')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-3 py-1.5 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-2.5 py-1.5 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer shrink-0"
               >
                 <Play className="w-3.5 h-3.5" />
-                Test Telegram Sound
+                Test
               </button>
             </div>
             <select
@@ -194,6 +200,31 @@ export const NotificationSettingsPage: React.FC = () => {
               <option value="gold_pulse">Gold Pulse (Crisp Dual-Tone Arpeggio)</option>
               <option value="velvet_chord">Velvet Chord (Rich 3-Note Alert)</option>
               <option value="sharp_alert">Sharp Alert (Urgent Triple Signal)</option>
+            </select>
+          </div>
+
+          <div className="rounded-xl border border-[#1877F2]/35 bg-[#0B0608] p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-semibold text-[#FAF7F2]">
+                Facebook Messenger Sound
+              </h3>
+              <button
+                type="button"
+                onClick={() => handleTestSound('facebook')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#1877F2]/50 px-2.5 py-1.5 text-xs font-medium text-[#93C5FD] hover:bg-white/5 cursor-pointer shrink-0"
+              >
+                <Play className="w-3.5 h-3.5" />
+                Test
+              </button>
+            </div>
+            <select
+              value={settings.facebookTone || 'messenger_pop'}
+              onChange={(e) => saveSettings({ facebookTone: e.target.value as FacebookTone })}
+              className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white"
+            >
+              <option value="messenger_pop">Messenger Pop (Crisp Dual Pop)</option>
+              <option value="royal_duo">Royal Duo (Warm Two-Note Signal)</option>
+              <option value="amber_chime">Amber Chime (Bright Three-Note Triad)</option>
             </select>
           </div>
         </div>

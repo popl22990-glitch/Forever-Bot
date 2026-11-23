@@ -2,7 +2,19 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import type { BotRecord, FlowRecord, MessageRecord, CustomerRecord, ErrorLogRecord } from '../types.ts';
+import type {
+  AdminAuditLogRecord,
+  BotRecord,
+  CustomerRecord,
+  ErrorLogRecord,
+  FlowRecord,
+  MaintenanceConfigRecord,
+  MessageRecord,
+  Platform,
+  SecurityEventRecord,
+  UserProfileRecord,
+  UserSessionRecord,
+} from '../types.ts';
 import { getServerFirebaseConfig } from './firebaseConfig.ts';
 
 const IS_SERVERLESS = Boolean(
@@ -13,13 +25,17 @@ const DATA_DIR = IS_SERVERLESS
   : path.resolve(process.cwd(), '.data');
 const VAULT_FILE = path.join(DATA_DIR, 'runtime-vault.json');
 
-function getEncryptionKey(): Buffer {
+export function getEncryptionSecret(): string {
   const firebaseConfig = getServerFirebaseConfig();
-  const secret =
+  return (
     process.env.TOKEN_ENCRYPTION_SECRET ||
     process.env.GEMINI_API_KEY ||
-    `${firebaseConfig.apiKey}:${firebaseConfig.projectId}:forever-bot-vault-v1`;
-  return crypto.createHash('sha256').update(secret).digest();
+    `${firebaseConfig.apiKey}:${firebaseConfig.projectId}:forever-bot-vault-v1`
+  );
+}
+
+function getEncryptionKey(): Buffer {
+  return crypto.createHash('sha256').update(getEncryptionSecret()).digest();
 }
 
 export function encryptToken(plainToken: string): string {
@@ -66,19 +82,61 @@ export interface PendingSyncEvent {
   createdAtIso: string;
 }
 
+export interface ServerFacebookPageVault {
+  pageId: string;
+  name: string;
+  category?: string;
+  avatarUrl?: string;
+  encryptedPageToken: string;
+  tasks: string[];
+  hasMessagingPermission: boolean;
+}
+
+export interface ServerFacebookAccountEntry {
+  ownerUid: string;
+  fbUserId: string;
+  name: string;
+  avatarUrl?: string;
+  encryptedUserToken: string;
+  connectedAt: string;
+  lastSyncedAt: string;
+  grantedScopes: string[];
+  missingScopes: string[];
+  pages: ServerFacebookPageVault[];
+}
+
 interface PersistedVault {
   bots: Record<string, ServerBotEntry>;
   flows: Record<string, FlowRecord>;
+  userProfiles?: Record<string, UserProfileRecord>;
+  fbAccounts?: Record<string, ServerFacebookAccountEntry>;
   pendingEvents: PendingSyncEvent[];
   recentMessageIds: string[];
+  maintenanceConfig?: MaintenanceConfigRecord | null;
+  revokedSessionIds?: string[];
+  userSessionCutoffs?: Record<string, number>;
+  activeSessions?: Record<string, UserSessionRecord>;
+  securityEvents?: SecurityEventRecord[];
+  adminAuditLogs?: AdminAuditLogRecord[];
 }
 
 class RuntimeVault {
   private bots = new Map<string, ServerBotEntry>();
   private flows = new Map<string, FlowRecord>();
+  private userProfiles = new Map<string, UserProfileRecord>();
+  private fbAccounts = new Map<string, ServerFacebookAccountEntry>();
   private pendingEvents: PendingSyncEvent[] = [];
   private recentMessageIds = new Set<string>();
-  private activeBroadcastControllers = new Map<string, { cancelled: boolean }>();
+  private activeBroadcastControllers = new Map<string, { ownerUid: string; cancelled: boolean }>();
+  private pollLocks = new Map<string, number>();
+
+  private maintenanceConfig: MaintenanceConfigRecord | null = null;
+  private maintenanceLastFetchedMs = 0;
+  private revokedSessionIds = new Set<string>();
+  private userSessionCutoffs = new Map<string, number>();
+  private activeSessions = new Map<string, UserSessionRecord>();
+  private securityEvents: SecurityEventRecord[] = [];
+  private adminAuditLogs: AdminAuditLogRecord[] = [];
 
   constructor() {
     this.loadFromDisk();
@@ -105,13 +163,47 @@ class RuntimeVault {
             this.flows.set(k, v);
           }
         }
+        if (parsed.userProfiles) {
+          for (const [k, v] of Object.entries(parsed.userProfiles)) {
+            this.userProfiles.set(k, v);
+          }
+        }
+        if (parsed.fbAccounts) {
+          for (const [k, v] of Object.entries(parsed.fbAccounts)) {
+            this.fbAccounts.set(k, v);
+          }
+        }
         if (Array.isArray(parsed.pendingEvents)) {
           this.pendingEvents = parsed.pendingEvents;
         }
         if (Array.isArray(parsed.recentMessageIds)) {
-          for (const id of parsed.recentMessageIds.slice(-1000)) {
+          for (const id of parsed.recentMessageIds.slice(-1500)) {
             this.recentMessageIds.add(id);
           }
+        }
+        if (parsed.maintenanceConfig) {
+          this.maintenanceConfig = parsed.maintenanceConfig;
+        }
+        if (Array.isArray(parsed.revokedSessionIds)) {
+          for (const sid of parsed.revokedSessionIds.slice(-1000)) {
+            this.revokedSessionIds.add(sid);
+          }
+        }
+        if (parsed.userSessionCutoffs) {
+          for (const [uid, ms] of Object.entries(parsed.userSessionCutoffs)) {
+            this.userSessionCutoffs.set(uid, Number(ms));
+          }
+        }
+        if (parsed.activeSessions) {
+          for (const [sid, s] of Object.entries(parsed.activeSessions)) {
+            this.activeSessions.set(sid, s);
+          }
+        }
+        if (Array.isArray(parsed.securityEvents)) {
+          this.securityEvents = parsed.securityEvents.slice(-500);
+        }
+        if (Array.isArray(parsed.adminAuditLogs)) {
+          this.adminAuditLogs = parsed.adminAuditLogs.slice(-500);
         }
       }
     } catch (err) {
@@ -125,13 +217,161 @@ class RuntimeVault {
       const data: PersistedVault = {
         bots: Object.fromEntries(this.bots.entries()),
         flows: Object.fromEntries(this.flows.entries()),
+        userProfiles: Object.fromEntries(this.userProfiles.entries()),
+        fbAccounts: Object.fromEntries(this.fbAccounts.entries()),
         pendingEvents: this.pendingEvents.slice(-500),
-        recentMessageIds: Array.from(this.recentMessageIds).slice(-1000),
+        recentMessageIds: Array.from(this.recentMessageIds).slice(-1500),
+        maintenanceConfig: this.maintenanceConfig,
+        revokedSessionIds: Array.from(this.revokedSessionIds).slice(-1000),
+        userSessionCutoffs: Object.fromEntries(this.userSessionCutoffs.entries()),
+        activeSessions: Object.fromEntries(this.activeSessions.entries()),
+        securityEvents: this.securityEvents.slice(-500),
+        adminAuditLogs: this.adminAuditLogs.slice(-500),
       };
       fs.writeFileSync(VAULT_FILE, JSON.stringify(data, null, 2), 'utf8');
     } catch (err) {
       console.error('Failed to persist runtime vault to disk:', err);
     }
+  }
+
+  acquirePollLock(botId: string, ttlMs = 15000): boolean {
+    const now = Date.now();
+    const existing = this.pollLocks.get(botId);
+    if (existing && now - existing < ttlMs) {
+      return false;
+    }
+    this.pollLocks.set(botId, now);
+    return true;
+  }
+
+  releasePollLock(botId: string) {
+    this.pollLocks.delete(botId);
+  }
+
+  setMaintenanceConfig(cfg: MaintenanceConfigRecord) {
+    this.maintenanceConfig = cfg;
+    this.maintenanceLastFetchedMs = Date.now();
+    this.saveToDisk();
+  }
+
+  getMaintenanceConfig(): { config: MaintenanceConfigRecord | null; lastFetchedMs: number } {
+    return {
+      config: this.maintenanceConfig,
+      lastFetchedMs: this.maintenanceLastFetchedMs,
+    };
+  }
+
+  markMaintenanceFetched() {
+    this.maintenanceLastFetchedMs = Date.now();
+  }
+
+  setUserProfile(profile: UserProfileRecord) {
+    if (!profile?.uid) return;
+    this.userProfiles.set(profile.uid, profile);
+    if (profile.sessionRevokedAfter) {
+      const ms = Date.parse(profile.sessionRevokedAfter);
+      if (Number.isFinite(ms)) {
+        this.userSessionCutoffs.set(profile.uid, ms);
+      }
+    }
+    this.saveToDisk();
+  }
+
+  getUserProfile(uid: string): UserProfileRecord | undefined {
+    return this.userProfiles.get(uid);
+  }
+
+  upsertSession(session: UserSessionRecord) {
+    if (!session?.id) return;
+    const prev = this.activeSessions.get(session.id);
+    const merged: UserSessionRecord = {
+      ...prev,
+      ...session,
+      isRevoked: Boolean(prev?.isRevoked || session.isRevoked || this.revokedSessionIds.has(session.id)),
+    };
+    this.activeSessions.set(session.id, merged);
+    if (this.activeSessions.size > 500) {
+      const oldestKey = this.activeSessions.keys().next().value;
+      if (oldestKey) this.activeSessions.delete(oldestKey);
+    }
+    this.saveToDisk();
+  }
+
+  revokeSession(sessionId: string, revokedBy: string): UserSessionRecord | undefined {
+    this.revokedSessionIds.add(sessionId);
+    const existing = this.activeSessions.get(sessionId);
+    const nowIso = new Date().toISOString();
+    if (existing) {
+      existing.isRevoked = true;
+      existing.revokedAt = nowIso;
+      existing.revokedBy = revokedBy;
+      this.activeSessions.set(sessionId, existing);
+    }
+    this.saveToDisk();
+    return existing;
+  }
+
+  revokeAllUserSessions(uid: string, revokedBy: string) {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    this.userSessionCutoffs.set(uid, nowMs);
+    for (const [sid, sess] of this.activeSessions.entries()) {
+      if (sess.uid === uid) {
+        this.revokedSessionIds.add(sid);
+        sess.isRevoked = true;
+        sess.revokedAt = nowIso;
+        sess.revokedBy = revokedBy;
+        this.activeSessions.set(sid, sess);
+      }
+    }
+    this.saveToDisk();
+  }
+
+  isSessionRevoked(uid: string, sessionId?: string, tokenIatSec?: number): boolean {
+    if (sessionId && this.revokedSessionIds.has(sessionId)) {
+      return true;
+    }
+    const cutoffMs = this.userSessionCutoffs.get(uid);
+    if (cutoffMs && typeof tokenIatSec === 'number') {
+      if (tokenIatSec * 1000 < cutoffMs) {
+        return true;
+      }
+    }
+    if (sessionId) {
+      const s = this.activeSessions.get(sessionId);
+      if (s?.isRevoked) return true;
+    }
+    return false;
+  }
+
+  getAllSessions(): UserSessionRecord[] {
+    return Array.from(this.activeSessions.values()).sort((a, b) =>
+      b.lastSeenAt.localeCompare(a.lastSeenAt)
+    );
+  }
+
+  recordSecurityEvent(evt: SecurityEventRecord) {
+    this.securityEvents.unshift(evt);
+    if (this.securityEvents.length > 500) {
+      this.securityEvents = this.securityEvents.slice(0, 500);
+    }
+    this.saveToDisk();
+  }
+
+  getSecurityEvents(): SecurityEventRecord[] {
+    return this.securityEvents.slice(0, 300);
+  }
+
+  recordAdminAuditLog(log: AdminAuditLogRecord) {
+    this.adminAuditLogs.unshift(log);
+    if (this.adminAuditLogs.length > 500) {
+      this.adminAuditLogs = this.adminAuditLogs.slice(0, 500);
+    }
+    this.saveToDisk();
+  }
+
+  getAdminAuditLogs(): AdminAuditLogRecord[] {
+    return this.adminAuditLogs.slice(0, 300);
   }
 
   setBot(bot: BotRecord, plainToken: string) {
@@ -152,8 +392,26 @@ class RuntimeVault {
     return Array.from(this.bots.values());
   }
 
+  getBotsByOwner(ownerUid: string): ServerBotEntry[] {
+    return Array.from(this.bots.values()).filter((e) => e.bot.ownerUid === ownerUid);
+  }
+
   deleteBot(botId: string) {
     this.bots.delete(botId);
+    this.saveToDisk();
+  }
+
+  setFacebookAccount(ownerUid: string, entry: ServerFacebookAccountEntry) {
+    this.fbAccounts.set(ownerUid, entry);
+    this.saveToDisk();
+  }
+
+  getFacebookAccount(ownerUid: string): ServerFacebookAccountEntry | undefined {
+    return this.fbAccounts.get(ownerUid);
+  }
+
+  deleteFacebookAccount(ownerUid: string) {
+    this.fbAccounts.delete(ownerUid);
     this.saveToDisk();
   }
 
@@ -165,18 +423,28 @@ class RuntimeVault {
     }
   }
 
-  syncFlows(flows: FlowRecord[]) {
-    this.flows.clear();
+  /**
+   * Strict tenant-isolated flow sync: only replaces flows belonging strictly to ownerUid.
+   */
+  syncFlowsForOwner(ownerUid: string, flows: FlowRecord[]) {
+    for (const [id, existing] of this.flows.entries()) {
+      if (existing.ownerUid === ownerUid) {
+        this.flows.delete(id);
+      }
+    }
     for (const f of flows) {
-      this.flows.set(f.id, f);
+      if (!f?.id) continue;
+      if (f.ownerUid && f.ownerUid !== ownerUid) continue;
+      this.flows.set(f.id, { ...f, ownerUid });
     }
     this.saveToDisk();
   }
 
-  getFlowsForBot(botId: string, platform: 'viber' | 'telegram'): FlowRecord[] {
+  getFlowsForBot(botId: string, platform: Platform, ownerUid?: string): FlowRecord[] {
     return Array.from(this.flows.values()).filter(
       (f) =>
         f.isActive &&
+        (!ownerUid || f.ownerUid === ownerUid) &&
         (f.botId === 'all' || f.botId === botId) &&
         (f.platform === 'all' || f.platform === platform)
     );
@@ -190,7 +458,7 @@ class RuntimeVault {
   markMessageProcessed(dedupeId: string) {
     if (!dedupeId) return;
     this.recentMessageIds.add(dedupeId);
-    if (this.recentMessageIds.size > 1500) {
+    if (this.recentMessageIds.size > 2000) {
       const first = this.recentMessageIds.values().next().value;
       if (first) this.recentMessageIds.delete(first);
     }
@@ -211,34 +479,50 @@ class RuntimeVault {
     return full;
   }
 
-  drainPendingEvents(): PendingSyncEvent[] {
-    const events = [...this.pendingEvents];
-    this.pendingEvents = [];
-    this.saveToDisk();
-    return events;
+  /**
+   * Strict Customer Data Privacy: only returns pending customer/message events belonging to ownerUid.
+   * Never leaks one user's customer events to another user or Admin.
+   */
+  drainPendingEventsForOwner(ownerUid: string): PendingSyncEvent[] {
+    const matching: PendingSyncEvent[] = [];
+    const remaining: PendingSyncEvent[] = [];
+    for (const evt of this.pendingEvents) {
+      const evtOwner = String(evt.payload?.ownerUid || '');
+      if (evtOwner === ownerUid) {
+        matching.push(evt);
+      } else {
+        remaining.push(evt);
+      }
+    }
+    if (matching.length > 0) {
+      this.pendingEvents = remaining;
+      this.saveToDisk();
+    }
+    return matching;
   }
 
-  ackPendingEvent(eventId: string) {
+  ackPendingEvent(eventId: string, ownerUid: string) {
     const before = this.pendingEvents.length;
-    this.pendingEvents = this.pendingEvents.filter((e) => e.id !== eventId);
+    this.pendingEvents = this.pendingEvents.filter((e) => {
+      if (e.id !== eventId) return true;
+      return String(e.payload?.ownerUid || '') !== ownerUid;
+    });
     if (this.pendingEvents.length !== before) {
       this.saveToDisk();
     }
   }
 
-  registerBroadcastController(broadcastId: string): { cancelled: boolean } {
-    const ctrl = { cancelled: false };
+  registerBroadcastController(broadcastId: string, ownerUid: string): { ownerUid: string; cancelled: boolean } {
+    const ctrl = { ownerUid, cancelled: false };
     this.activeBroadcastControllers.set(broadcastId, ctrl);
     return ctrl;
   }
 
-  cancelBroadcast(broadcastId: string): boolean {
+  cancelBroadcast(broadcastId: string, callerUid: string): boolean {
     const ctrl = this.activeBroadcastControllers.get(broadcastId);
-    if (ctrl) {
-      ctrl.cancelled = true;
-      return true;
-    }
-    return false;
+    if (!ctrl || ctrl.ownerUid !== callerUid) return false;
+    ctrl.cancelled = true;
+    return true;
   }
 
   cleanupBroadcast(broadcastId: string) {

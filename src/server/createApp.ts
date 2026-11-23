@@ -15,31 +15,94 @@ import {
   encryptToken,
   maskToken,
   runtimeVault,
+  type ServerBotEntry,
 } from './cryptoVault.ts';
 import {
   deleteTelegramWebhook,
+  deriveTelegramSecretToken,
+  diagnoseWebhookReachability,
   fetchTelegramUpdates,
   getTelegramFileStreamUrl,
+  isSafeMediaUrl,
+  maskSensitiveText,
   removeViberWebhook,
+  runBotTechnicalHealthCheck,
   sendTelegramMessage,
   sendViberMessage,
   setTelegramWebhook,
   setViberWebhook,
   testTelegramBot,
   testViberBot,
+  verifyTelegramSecretToken,
   verifyViberSignature,
 } from './botApis.ts';
+import {
+  buildFacebookOAuthUrl,
+  checkFacebook24HourWindow,
+  exchangeFacebookCodeForLongLivedToken,
+  fetchFacebookPsidProfile,
+  fetchFacebookUserAndPages,
+  getMetaAppConfig,
+  REQUIRED_META_SCOPES,
+  sendFacebookMessage,
+  signFacebookOAuthState,
+  subscribeFacebookPageWebhook,
+  unsubscribeFacebookPageWebhook,
+  verifyFacebookOAuthState,
+  verifyFacebookPageTokenAndSubscription,
+  verifyMetaWebhookSignature,
+} from './facebookApi.ts';
 import { executeFlow } from './flowEngine.ts';
 import {
+  decidePaymentRequestInFirestore,
   fetchActiveFlowsFromFirestore,
+  fetchAdminAuditLogsFromFirestore,
+  fetchAdminDocExists,
+  fetchAllBotsTechnicalFromFirestore,
   fetchBotFromFirestore,
+  fetchMaintenanceConfigFromFirestore,
+  fetchMediaAssetFromFirestore,
+  fetchPaymentRequestFromFirestore,
+  fetchPricingConfigFromFirestore,
+  fetchSecurityEventsFromFirestore,
+  fetchUserBotsFromFirestore,
+  fetchUserProfileFromFirestore,
+  fetchUserSessionFromFirestore,
+  fetchUserSessionsFromFirestore,
   persistErrorLogToFirestore,
   persistFlowExecutedToFirestore,
   persistIncomingMessageToFirestore,
   persistOutgoingMessageToFirestore,
+  revokeUserSessionInFirestore,
+  saveAdminAuditLogToFirestore,
+  saveMaintenanceConfigToFirestore,
+  saveMediaAssetToFirestore,
+  saveSecurityEventToFirestore,
+  saveUserSessionToFirestore,
+  updateBotHealthInFirestore,
   updateBroadcastProgressInFirestore,
 } from './firestoreRest.ts';
-import type { BotRecord, FlowRecord, MessageType } from '../types.ts';
+import {
+  DEFAULT_MAINTENANCE_CONFIG,
+  DEFAULT_PRICING_CONFIG,
+  evaluateSubscription,
+  SUPER_ADMIN_EMAIL,
+} from '../lib/subscription.ts';
+import type {
+  AdminAuditLogRecord,
+  BotRecord,
+  BroadcastDeliveryReportItem,
+  BroadcastMessagingTag,
+  FacebookConnectionStatus,
+  FacebookPageCandidate,
+  FlowRecord,
+  MaintenanceConfigRecord,
+  MediaAssetPurpose,
+  MessageType,
+  Platform,
+  SecurityEventRecord,
+  UserProfileRecord,
+} from '../types.ts';
 
 export const IS_SERVERLESS = Boolean(
   process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME
@@ -58,6 +121,71 @@ try {
   // Ignore if directory already exists or is temporarily unavailable
 }
 
+const BLOCKED_UPLOAD_EXTS = new Set([
+  '.html',
+  '.htm',
+  '.xhtml',
+  '.svg',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.jsx',
+  '.tsx',
+  '.php',
+  '.py',
+  '.rb',
+  '.sh',
+  '.bash',
+  '.bat',
+  '.cmd',
+  '.exe',
+  '.dll',
+  '.xml',
+]);
+
+const BLOCKED_UPLOAD_MIMES = new Set([
+  'text/html',
+  'application/xhtml+xml',
+  'image/svg+xml',
+  'application/javascript',
+  'text/javascript',
+  'application/x-javascript',
+  'application/x-sh',
+  'application/x-msdownload',
+  'text/xml',
+  'application/xml',
+]);
+
+const ALLOWED_IMAGE_ASSET_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+
+function matchesImageMagicBytes(buf: Buffer, mimeType: string): boolean {
+  if (buf.length < 8) return false;
+  if (mimeType === 'image/png') {
+    return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  }
+  if (mimeType === 'image/jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mimeType === 'image/gif') {
+    const hdr = buf.subarray(0, 6).toString('ascii');
+    return hdr === 'GIF87a' || hdr === 'GIF89a';
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
 const upload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => {
@@ -71,15 +199,66 @@ const upload = multer({
       cb(null, UPLOAD_DIR);
     },
     filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname).slice(0, 16);
-      const safeName = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`;
+      const rawExt = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '').slice(0, 12);
+      const safeName = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}${rawExt}`;
       cb(null, safeName);
     },
   }),
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const mime = (file.mimetype || '').toLowerCase();
+    if (BLOCKED_UPLOAD_EXTS.has(ext) || BLOCKED_UPLOAD_MIMES.has(mime)) {
+      cb(new Error('Disallowed file type for security reasons.'));
+      return;
+    }
+    cb(null, true);
+  },
   limits: { fileSize: 20 * 1024 * 1024 },
 });
 
 const recentBroadcastKeys = new Map<string, number>();
+
+function getClientIp(req: express.Request): string {
+  return String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown')
+    .split(',')[0]
+    .trim()
+    .slice(0, 120);
+}
+
+// Sliding-window in-memory rate limiter
+function createRateLimiter(
+  maxRequests: number,
+  windowMs: number,
+  onLimit?: (req: express.Request) => void
+) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const now = Date.now();
+    if (buckets.size > 2000) {
+      for (const [k, v] of buckets.entries()) {
+        if (v.resetAt <= now) buckets.delete(k);
+      }
+    }
+    const ip = getClientIp(req);
+    const key = `${ip}:${req.baseUrl || ''}`;
+    const entry = buckets.get(key);
+    if (!entry || entry.resetAt <= now) {
+      buckets.set(key, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+    entry.count += 1;
+    if (entry.count > maxRequests) {
+      onLimit?.(req);
+      res.status(429).json({
+        ok: false,
+        error: 'Too many requests. Please slow down and try again shortly.',
+      });
+      return;
+    }
+    next();
+  };
+}
 
 export interface AppRuntimeHooks {
   broadcastToClients?: (ownerUid: string, event: Record<string, unknown>) => void;
@@ -90,11 +269,130 @@ export interface AppRuntimeHooks {
 
 export function createApp(hooks: AppRuntimeHooks = {}) {
   const app = express();
-  const requireAuth = createRequireAuth(hooks.verifyToken);
+  let lastMaintenanceFetchMs = 0;
+  const sessionCheckCache = new Map<string, { revoked: boolean; checkedAtMs: number }>();
+
+  function emitSecurityEvent(
+    params: Omit<SecurityEventRecord, 'id' | 'createdAtIso' | 'createdAt'>,
+    authHeader?: string
+  ) {
+    const evt: SecurityEventRecord = {
+      id: `sec_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      ...params,
+      message: maskSensitiveText(params.message).slice(0, 500),
+      details: params.details ? maskSensitiveText(params.details).slice(0, 1800) : '',
+      createdAtIso: new Date().toISOString(),
+    };
+    runtimeVault.recordSecurityEvent(evt);
+    if (authHeader) {
+      void saveSecurityEventToFirestore(evt, authHeader);
+    }
+  }
+
+  function emitAdminAudit(
+    req: AuthRequest,
+    params: {
+      action: string;
+      targetType: AdminAuditLogRecord['targetType'];
+      targetId?: string;
+      summary: string;
+    }
+  ) {
+    const log: AdminAuditLogRecord = {
+      id: `aud_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      actorUid: req.user?.uid || 'system',
+      actorEmail: req.user?.email || 'system',
+      action: params.action.slice(0, 120),
+      targetType: params.targetType,
+      targetId: (params.targetId || '').slice(0, 128),
+      summary: maskSensitiveText(params.summary).slice(0, 580),
+      createdAtIso: new Date().toISOString(),
+    };
+    runtimeVault.recordAdminAuditLog(log);
+    if (req.headers.authorization) {
+      void saveAdminAuditLogToFirestore(log, req.headers.authorization);
+    }
+  }
+
+  const requireAuth = createRequireAuth(hooks.verifyToken, {
+    onAuthFailure: (req, reason) => {
+      emitSecurityEvent({
+        type: reason.toLowerCase().includes('revoked') ? 'session_revoked' : 'unauthorized_access',
+        severity: reason.toLowerCase().includes('revoked') ? 'warning' : 'warning',
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 280),
+        route: req.originalUrl || req.path,
+        message: reason,
+      });
+    },
+    isSessionRevoked: async (uid, sessionId, tokenIatSec) => {
+      if (runtimeVault.isSessionRevoked(uid, sessionId, tokenIatSec)) {
+        return true;
+      }
+      const profile = runtimeVault.getUserProfile(uid);
+      if (profile?.sessionRevokedAfter && typeof tokenIatSec === 'number') {
+        const cutoff = Date.parse(profile.sessionRevokedAfter);
+        if (!Number.isNaN(cutoff) && tokenIatSec * 1000 < cutoff) {
+          return true;
+        }
+      }
+      if (sessionId) {
+        const cached = sessionCheckCache.get(sessionId);
+        if (cached && Date.now() - cached.checkedAtMs < 30_000) {
+          return cached.revoked;
+        }
+        const remote = await fetchUserSessionFromFirestore(sessionId);
+        const isRevoked = Boolean(remote?.isRevoked);
+        if (isRevoked) {
+          runtimeVault.revokeSession(sessionId, remote?.revokedBy || 'admin');
+        }
+        sessionCheckCache.set(sessionId, { revoked: isRevoked, checkedAtMs: Date.now() });
+        return isRevoked;
+      }
+      return false;
+    },
+  });
 
   const broadcastToClients = hooks.broadcastToClients ?? (() => {});
   const hasActiveWsClient = hooks.hasActiveWsClient ?? (() => false);
   const getWsClientCount = hooks.getWsClientCount ?? (() => 0);
+
+  // Baseline security headers (preserves iframe compatibility for preview environments)
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=()');
+    res.setHeader('X-XSS-Protection', '0');
+    next();
+  });
+
+  // Cross-origin support for Firebase Hosting (gen-lang-client-0250089335.web.app) and configured APP_URL
+  const allowedCorsOrigins = new Set(
+    [
+      'https://gen-lang-client-0250089335.web.app',
+      'https://gen-lang-client-0250089335.firebaseapp.com',
+      'https://forever-bot-myanmar.vercel.app',
+      process.env.APP_URL ? process.env.APP_URL.replace(/\/+$/, '') : '',
+    ].filter(Boolean)
+  );
+  app.use((req, res, next) => {
+    const origin = String(req.headers.origin || '').trim();
+    const isAllowedLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+    const isAllowedFirebaseSubdomain = /^https:\/\/gen-lang-client-0250089335--[a-z0-9-]+\.web\.app$/i.test(origin);
+    if (origin && (allowedCorsOrigins.has(origin) || isAllowedLocalhost || isAllowedFirebaseSubdomain)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Session-Id');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   // Handle serverless runtimes (e.g. Vercel) that pre-parse req.body
   app.use((req, _res, next) => {
@@ -119,17 +417,41 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
     })
   );
 
-  // Publicly serve uploaded media so Viber & Telegram servers can fetch attachments
-  app.use('/uploads', express.static(UPLOAD_DIR));
-  app.use('/api/uploads', express.static(UPLOAD_DIR));
+  const apiLimiter = createRateLimiter(180, 60_000, (req) => {
+    emitSecurityEvent({
+      type: 'rate_limited',
+      severity: 'warning',
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || '').slice(0, 280),
+      route: req.originalUrl || req.path,
+      message: 'API rate limit exceeded',
+    });
+  });
+  const uploadLimiter = createRateLimiter(30, 60_000);
+  const webhookLimiter = createRateLimiter(300, 60_000);
+
+  // Safely serve uploaded media so Viber & Telegram servers can fetch attachments without script execution
+  const uploadStaticOptions: Parameters<typeof express.static>[1] = {
+    dotfiles: 'deny',
+    setHeaders: (res, filePath) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; media-src 'self' data:; sandbox;");
+      const ext = path.extname(filePath).toLowerCase();
+      if (!['.jpg', '.jpeg', '.png', '.gif', '.webp', '.mp3', '.ogg', '.wav', '.m4a', '.mp4'].includes(ext)) {
+        res.setHeader('Content-Disposition', 'attachment');
+      }
+    },
+  };
+  app.use('/uploads', express.static(UPLOAD_DIR, uploadStaticOptions));
+  app.use('/api/uploads', express.static(UPLOAD_DIR, uploadStaticOptions));
 
   function resolvePublicBaseUrl(req?: express.Request): string {
     if (process.env.APP_URL && process.env.APP_URL.startsWith('http')) {
       return process.env.APP_URL.replace(/\/+$/, '');
     }
     if (req) {
-      const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
-      const host = req.headers['x-forwarded-host'] || req.headers.host;
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+      const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
       if (host) return `${proto}://${host}`;
     }
     if (process.env.VERCEL_URL) {
@@ -138,11 +460,15 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
     return `http://localhost:${PORT}`;
   }
 
-  async function resolveBotEntry(botId: string) {
+  async function resolveBotEntry(
+    botId: string,
+    authHeader?: string
+  ): Promise<ServerBotEntry | undefined> {
+    if (!botId) return undefined;
     let entry = runtimeVault.getBot(botId);
     if (entry) return entry;
 
-    const fsBot = await fetchBotFromFirestore(botId);
+    const fsBot = await fetchBotFromFirestore(botId, authHeader);
     if (fsBot && fsBot.encryptedToken) {
       try {
         const plain = decryptToken(fsBot.encryptedToken);
@@ -156,15 +482,195 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
   }
 
   async function resolveFlowsForBot(bot: BotRecord): Promise<FlowRecord[]> {
-    let flows = runtimeVault.getFlowsForBot(bot.id, bot.platform);
+    let flows = runtimeVault.getFlowsForBot(bot.id, bot.platform, bot.ownerUid);
     if (flows.length === 0) {
       const remoteFlows = await fetchActiveFlowsFromFirestore(bot.ownerUid);
       if (remoteFlows.length > 0) {
-        runtimeVault.syncFlows(remoteFlows);
-        flows = runtimeVault.getFlowsForBot(bot.id, bot.platform);
+        runtimeVault.syncFlowsForOwner(bot.ownerUid, remoteFlows);
+        flows = runtimeVault.getFlowsForBot(bot.id, bot.platform, bot.ownerUid);
       }
     }
     return flows;
+  }
+
+  async function isCallerAdmin(
+    user: { uid: string; email?: string },
+    authHeader?: string
+  ): Promise<boolean> {
+    if (user.email?.toLowerCase() === SUPER_ADMIN_EMAIL) return true;
+    const cached = runtimeVault.getUserProfile(user.uid);
+    if (cached?.role === 'super_admin' || cached?.role === 'admin') return true;
+    if (authHeader) {
+      const [remote, adminExists] = await Promise.all([
+        fetchUserProfileFromFirestore(user.uid, authHeader),
+        fetchAdminDocExists(user.uid, authHeader),
+      ]);
+      if (remote) runtimeVault.setUserProfile(remote);
+      if (adminExists || remote?.role === 'super_admin' || remote?.role === 'admin') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function requireAdmin(
+    req: AuthRequest,
+    res: express.Response,
+    next: express.NextFunction
+  ): Promise<void> {
+    if (!req.user) {
+      res.status(401).json({ ok: false, error: 'Unauthorized' });
+      return;
+    }
+    const admin = await isCallerAdmin(req.user, req.headers.authorization);
+    if (!admin) {
+      emitSecurityEvent(
+        {
+          type: 'unauthorized_access',
+          severity: 'critical',
+          uid: req.user.uid,
+          email: req.user.email || '',
+          ipAddress: getClientIp(req),
+          userAgent: String(req.headers['user-agent'] || '').slice(0, 280),
+          route: req.originalUrl || req.path,
+          message: `Non-admin user (${req.user.email || req.user.uid}) attempted Admin endpoint`,
+        },
+        req.headers.authorization
+      );
+      res.status(403).json({ ok: false, error: 'Forbidden: Administrator access required.' });
+      return;
+    }
+    next();
+  }
+
+  async function getEffectiveMaintenanceConfig(
+    authHeader?: string,
+    forceRefresh = false
+  ): Promise<MaintenanceConfigRecord> {
+    const { config: cached, lastFetchedMs } = runtimeVault.getMaintenanceConfig();
+    if (!forceRefresh && cached && Date.now() - lastFetchedMs < 15_000) {
+      return cached;
+    }
+    const remote = await fetchMaintenanceConfigFromFirestore(authHeader);
+    runtimeVault.markMaintenanceFetched();
+    if (remote) {
+      const merged: MaintenanceConfigRecord = {
+        ...DEFAULT_MAINTENANCE_CONFIG,
+        ...remote,
+      };
+      runtimeVault.setMaintenanceConfig(merged);
+      return merged;
+    }
+    return cached || DEFAULT_MAINTENANCE_CONFIG;
+  }
+
+  async function enforceNotUnderMaintenance(
+    req: AuthRequest,
+    res: express.Response,
+    next: express.NextFunction
+  ): Promise<void> {
+    const cfg = await getEffectiveMaintenanceConfig(req.headers.authorization);
+    if (!cfg.enabled) {
+      next();
+      return;
+    }
+    if (req.user) {
+      const admin = await isCallerAdmin(req.user, req.headers.authorization);
+      if (admin) {
+        next();
+        return;
+      }
+      emitSecurityEvent(
+        {
+          type: 'maintenance_blocked',
+          severity: 'info',
+          uid: req.user.uid,
+          email: req.user.email || '',
+          ipAddress: getClientIp(req),
+          route: req.originalUrl || req.path,
+          message: `Blocked user API request during Maintenance Mode (${req.originalUrl})`,
+        },
+        req.headers.authorization
+      );
+    }
+    res.status(503).json({
+      ok: false,
+      code: 'MAINTENANCE_MODE',
+      error: cfg.mainCaption || 'Website is currently under maintenance. Please try again later.',
+    });
+  }
+
+  /**
+   * STRICT PRIVACY: Messaging, Inbox, Broadcast, Flow, and Sync operations allow ONLY the bot's ownerUid.
+   * Admin CANNOT override to inspect or operate a user's customer chats or bots' customer messages.
+   */
+  async function assertStrictBotOwner(
+    botId: string,
+    req: AuthRequest
+  ): Promise<{ entry: ServerBotEntry | undefined; allowed: boolean }> {
+    const entry = await resolveBotEntry(botId, req.headers.authorization);
+    if (!entry) {
+      const fsBot = await fetchBotFromFirestore(botId, req.headers.authorization);
+      if (!fsBot) return { entry: undefined, allowed: true };
+      return {
+        entry: undefined,
+        allowed: fsBot.ownerUid === req.user!.uid,
+      };
+    }
+    return {
+      entry,
+      allowed: entry.bot.ownerUid === req.user!.uid,
+    };
+  }
+
+  /**
+   * Technical-only access (e.g. Connection Diagnostics / Health Check) allows owner OR Admin.
+   */
+  async function assertBotTechnicalAccess(
+    botId: string,
+    req: AuthRequest
+  ): Promise<{ entry: ServerBotEntry | undefined; allowed: boolean; isAdmin: boolean }> {
+    const admin = await isCallerAdmin(req.user!, req.headers.authorization);
+    const entry = await resolveBotEntry(botId, req.headers.authorization);
+    if (!entry) {
+      const fsBot = await fetchBotFromFirestore(botId, req.headers.authorization);
+      if (!fsBot) return { entry: undefined, allowed: admin, isAdmin: admin };
+      return {
+        entry: undefined,
+        allowed: admin || fsBot.ownerUid === req.user!.uid,
+        isAdmin: admin,
+      };
+    }
+    return {
+      entry,
+      allowed: admin || entry.bot.ownerUid === req.user!.uid,
+      isAdmin: admin,
+    };
+  }
+
+  async function checkOwnerSubscription(
+    uid: string,
+    email?: string,
+    authHeader?: string
+  ) {
+    if (email && email.toLowerCase() === SUPER_ADMIN_EMAIL) {
+      return evaluateSubscription(null, email);
+    }
+    let profile = runtimeVault.getUserProfile(uid);
+    if (authHeader) {
+      const remote = await fetchUserProfileFromFirestore(uid, authHeader);
+      if (remote) {
+        runtimeVault.setUserProfile(remote);
+        profile = remote;
+      }
+    } else if (!profile) {
+      const remote = await fetchUserProfileFromFirestore(uid);
+      if (remote) {
+        runtimeVault.setUserProfile(remote);
+        profile = remote;
+      }
+    }
+    return evaluateSubscription(profile, email || profile?.email);
   }
 
   async function processIncomingMessagePipeline(params: {
@@ -180,6 +686,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
     mediaUrl?: string;
     fileName?: string;
     timestampIso: string;
+    authHeader?: string;
   }) {
     const {
       bot,
@@ -194,6 +701,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       mediaUrl,
       fileName,
       timestampIso,
+      authHeader,
     } = params;
 
     const dedupeId = `${bot.platform}:${bot.id}:${platformMessageId}`;
@@ -205,7 +713,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
     const customerId = buildCustomerId(bot.id, platformUserId);
     const messageId = `msg_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 
-    const useDirectFirestore = IS_SERVERLESS || !hasActiveWsClient(bot.ownerUid);
+    const useDirectFirestore = Boolean(authHeader) && (IS_SERVERLESS || !hasActiveWsClient(bot.ownerUid));
     let persistedDirect = false;
 
     if (useDirectFirestore) {
@@ -225,6 +733,8 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         mediaUrl: mediaUrl || '',
         fileName: fileName || '',
         timestampIso,
+        isCustomerInitiated: true,
+        authHeader,
       });
     }
 
@@ -247,6 +757,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
           mediaUrl: mediaUrl || '',
           fileName: fileName || '',
           timestampIso,
+          lastIncomingAt: timestampIso,
         },
       });
 
@@ -257,12 +768,18 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       });
     }
 
-    // Execute matching active flows if permitted
-    if (bot.permissions?.allowFlows !== false) {
+    // Execute matching active flows if permitted AND owner subscription is active.
+    // Facebook Pages strictly default to human-only manual replies unless allowFlows is explicitly set to true.
+    const ownerSub = await checkOwnerSubscription(bot.ownerUid, undefined, authHeader);
+    const shouldRunFlows =
+      bot.platform === 'facebook'
+        ? bot.permissions?.allowFlows === true
+        : bot.permissions?.allowFlows !== false;
+    if (shouldRunFlows && ownerSub.active) {
       const flows = await resolveFlowsForBot(bot);
       for (const flow of flows) {
         try {
-          const pendingOutPersists: Array<Promise<unknown>> = [];
+          const pendingOutPersists: Array<Promise<boolean>> = [];
           const result = await executeFlow(flow, {
             bot,
             plainToken,
@@ -272,44 +789,36 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
             onOutgoingMessage: (outMsg) => {
               const outId = `msg_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
               const outIso = new Date().toISOString();
+              const outPayload = {
+                ownerUid: bot.ownerUid,
+                botId: bot.id,
+                platform: bot.platform,
+                customerId,
+                platformUserId,
+                messageId: outId,
+                platformMessageId: outMsg.platformMessageId || '',
+                senderType: 'flow' as const,
+                messageType: outMsg.messageType,
+                text: outMsg.text || '',
+                mediaUrl: outMsg.mediaUrl || '',
+                status: outMsg.status,
+                errorMessage: outMsg.errorMessage || '',
+                timestampIso: outIso,
+              };
+
               if (useDirectFirestore) {
                 pendingOutPersists.push(
-                  persistOutgoingMessageToFirestore({
-                    ownerUid: bot.ownerUid,
-                    botId: bot.id,
-                    platform: bot.platform,
-                    customerId,
-                    platformUserId,
-                    messageId: outId,
-                    platformMessageId: outMsg.platformMessageId || '',
-                    senderType: 'flow',
-                    messageType: outMsg.messageType,
-                    text: outMsg.text || '',
-                    mediaUrl: outMsg.mediaUrl || '',
-                    status: outMsg.status,
-                    errorMessage: outMsg.errorMessage || '',
-                    timestampIso: outIso,
+                  persistOutgoingMessageToFirestore({ ...outPayload, authHeader }).then((ok) => {
+                    if (!ok) {
+                      runtimeVault.queuePendingEvent({ type: 'outgoing_message', payload: outPayload });
+                    }
+                    return ok;
                   })
                 );
               } else {
                 const outEvt = runtimeVault.queuePendingEvent({
                   type: 'outgoing_message',
-                  payload: {
-                    ownerUid: bot.ownerUid,
-                    botId: bot.id,
-                    platform: bot.platform,
-                    customerId,
-                    platformUserId,
-                    messageId: outId,
-                    platformMessageId: outMsg.platformMessageId || '',
-                    senderType: 'flow',
-                    messageType: outMsg.messageType,
-                    text: outMsg.text || '',
-                    mediaUrl: outMsg.mediaUrl || '',
-                    status: outMsg.status,
-                    errorMessage: outMsg.errorMessage || '',
-                    timestampIso: outIso,
-                  },
+                  payload: outPayload,
                 });
                 broadcastToClients(bot.ownerUid, {
                   type: 'inbox:outgoing',
@@ -326,9 +835,11 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
 
           if (result.executed) {
             const executedAt = new Date().toISOString();
+            let flowSaved = false;
             if (useDirectFirestore) {
-              await persistFlowExecutedToFirestore(flow.id, executedAt);
-            } else {
+              flowSaved = await persistFlowExecutedToFirestore(flow.id, executedAt, authHeader);
+            }
+            if (!flowSaved) {
               const flowEvt = runtimeVault.queuePendingEvent({
                 type: 'flow_executed',
                 payload: {
@@ -346,16 +857,19 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
           }
         } catch (err) {
           const detail = err instanceof Error ? err.message : String(err);
+          let errSaved = false;
           if (useDirectFirestore) {
-            await persistErrorLogToFirestore({
+            errSaved = await persistErrorLogToFirestore({
               ownerUid: bot.ownerUid,
               source: 'flow',
               botId: bot.id,
               severity: 'error',
               message: `Flow "${flow.name}" execution error`,
               details: detail,
+              authHeader,
             });
-          } else {
+          }
+          if (!errSaved) {
             const errEvt = runtimeVault.queuePendingEvent({
               type: 'error_log',
               payload: {
@@ -381,7 +895,8 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
   async function processTelegramUpdate(
     bot: BotRecord,
     plainToken: string,
-    update: Record<string, unknown>
+    update: Record<string, unknown>,
+    authHeader?: string
   ) {
     const updateId = String(update.update_id || '');
     const msg = (update.message || update.edited_message) as
@@ -405,8 +920,9 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         username: from?.username ? `@${String(from.username)}` : '',
         platformMessageId: `cb_${updateId}`,
         messageType: 'text',
-        text: String(callback.data || ''),
+        text: String(callback.data || '[Button Action]'),
         timestampIso: new Date().toISOString(),
+        authHeader,
       });
       return;
     }
@@ -450,6 +966,28 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       }
       fileName = String(docObj?.file_name || 'document');
       if (!text) text = `[File: ${fileName}]`;
+    } else if (msg.video || msg.video_note || msg.animation) {
+      messageType = 'file';
+      const vidObj = (msg.video || msg.video_note || msg.animation) as Record<string, unknown>;
+      if (vidObj?.file_id) {
+        mediaUrl = `/api/media/telegram/${encodeURIComponent(bot.id)}/${encodeURIComponent(String(vidObj.file_id))}`;
+      }
+      fileName = String(vidObj?.file_name || 'video.mp4');
+      if (!text) text = `[Video: ${fileName}]`;
+    } else if (msg.sticker) {
+      const stickerObj = msg.sticker as Record<string, unknown>;
+      const emoji = String(stickerObj?.emoji || '');
+      text = `[Sticker ${emoji}]`.trim();
+    } else if (msg.location) {
+      const loc = msg.location as Record<string, unknown>;
+      text = `[Location: ${loc.latitude ?? ''}, ${loc.longitude ?? ''}]`;
+    } else if (msg.contact) {
+      const c = msg.contact as Record<string, unknown>;
+      text = `[Contact: ${c.first_name || ''} ${c.phone_number || ''}]`.trim();
+    }
+
+    if (!text) {
+      text = '[Unsupported Telegram Message]';
     }
 
     const msgDateSec = typeof msg.date === 'number' ? msg.date : Math.floor(Date.now() / 1000);
@@ -465,6 +1003,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       mediaUrl,
       fileName,
       timestampIso: new Date(msgDateSec * 1000).toISOString(),
+      authHeader,
     });
   }
 
@@ -486,89 +1025,398 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
     });
   });
 
-  app.post('/api/upload', requireAuth, upload.single('file'), (req: AuthRequest, res) => {
-    if (!req.file) {
-      res.status(400).json({ error: 'No file uploaded' });
+  app.get('/api/public/maintenance', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const maintenance = await getEffectiveMaintenanceConfig(undefined, true);
+    res.json({ ok: true, maintenance });
+  });
+
+  app.use('/api', (req, res, next) => {
+    if (req.path.startsWith('/webhooks/')) {
+      webhookLimiter(req, res, next);
       return;
     }
-    const baseUrl = resolvePublicBaseUrl(req);
-    let fileBase64 = '';
-    if (req.file.size <= 3.5 * 1024 * 1024) {
+    apiLimiter(req, res, next);
+  });
+
+  // Security Auth Event Reporter (records failed logins cleanly without storing passwords)
+  app.post('/api/security/report-auth', (req, res) => {
+    const { type, email, message } = (req.body || {}) as {
+      type?: 'login_failed' | 'login_success';
+      email?: string;
+      message?: string;
+    };
+    const eventType = type === 'login_success' ? 'login_success' : 'login_failed';
+    emitSecurityEvent({
+      type: eventType,
+      severity: eventType === 'login_failed' ? 'warning' : 'info',
+      email: String(email || '').slice(0, 254),
+      ipAddress: getClientIp(req),
+      userAgent: String(req.headers['user-agent'] || '').slice(0, 280),
+      route: '/login',
+      message: String(message || (eventType === 'login_failed' ? 'Failed login attempt' : 'User signed in')).slice(0, 400),
+    });
+    res.json({ ok: true });
+  });
+
+  // Authenticated Session Heartbeat (tracks Active Sessions + notifies if revoked or in Maintenance)
+  app.post('/api/auth/session-heartbeat', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const { displayName, isNewLogin } = (req.body || {}) as {
+        displayName?: string;
+        isNewLogin?: boolean;
+      };
+      const sid =
+        req.sessionId ||
+        `sess_${crypto.createHash('sha256').update(`${req.user!.uid}:${getClientIp(req)}`).digest('hex').slice(0, 20)}`;
+      const nowIso = new Date().toISOString();
+      const existing = runtimeVault.getAllSessions().find((s) => s.id === sid);
+      const session = {
+        id: sid,
+        uid: req.user!.uid,
+        email: req.user!.email || '',
+        displayName: String(displayName || existing?.displayName || req.user!.email || '').slice(0, 120),
+        ipAddress: getClientIp(req),
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 280),
+        isRevoked: false,
+        lastSeenAt: nowIso,
+        createdAtIso: existing?.createdAtIso || nowIso,
+      };
+      runtimeVault.upsertSession(session);
+      void saveUserSessionToFirestore(session, req.headers.authorization);
+
+      if (isNewLogin || !existing) {
+        emitSecurityEvent(
+          {
+            type: 'login_success',
+            severity: 'info',
+            uid: req.user!.uid,
+            email: req.user!.email || '',
+            ipAddress: session.ipAddress,
+            userAgent: session.userAgent,
+            route: '/api/auth/session-heartbeat',
+            message: `Signed in session active (${req.user!.email || req.user!.uid})`,
+          },
+          req.headers.authorization
+        );
+      }
+
+      const maint = await getEffectiveMaintenanceConfig(req.headers.authorization);
+      res.json({
+        ok: true,
+        sessionId: sid,
+        maintenanceEnabled: maint.enabled,
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Session heartbeat failed',
+      });
+    }
+  });
+
+  // Persistent Validated Image Asset Upload (Bank Logos, Payment Screenshots, Maintenance Graphics)
+  app.post(
+    '/api/assets/upload',
+    uploadLimiter,
+    requireAuth,
+    enforceNotUnderMaintenance,
+    async (req: AuthRequest, res) => {
       try {
-        fileBase64 = fs.readFileSync(req.file.path).toString('base64');
-      } catch {
-        fileBase64 = '';
+        const { mimeType, dataBase64, fileName, purpose } = (req.body || {}) as {
+          mimeType?: string;
+          dataBase64?: string;
+          fileName?: string;
+          purpose?: MediaAssetPurpose;
+        };
+
+        const resolvedPurpose: MediaAssetPurpose =
+          purpose === 'bank_logo' ||
+          purpose === 'maintenance_logo' ||
+          purpose === 'maintenance_bg'
+            ? purpose
+            : 'payment_screenshot';
+
+        if (resolvedPurpose !== 'payment_screenshot') {
+          const admin = await isCallerAdmin(req.user!, req.headers.authorization);
+          if (!admin) {
+            emitSecurityEvent(
+              {
+                type: 'unauthorized_access',
+                severity: 'warning',
+                uid: req.user!.uid,
+                email: req.user!.email || '',
+                ipAddress: getClientIp(req),
+                route: '/api/assets/upload',
+                message: `Non-admin attempted privileged ${resolvedPurpose} asset upload`,
+              },
+              req.headers.authorization
+            );
+            res.status(403).json({ ok: false, error: 'Only Administrators can upload branding assets.' });
+            return;
+          }
+        }
+
+        const cleanMime = String(mimeType || '').toLowerCase().trim();
+        if (!ALLOWED_IMAGE_ASSET_MIMES.has(cleanMime)) {
+          emitSecurityEvent(
+            {
+              type: 'suspicious_activity',
+              severity: 'warning',
+              uid: req.user!.uid,
+              email: req.user!.email || '',
+              ipAddress: getClientIp(req),
+              route: '/api/assets/upload',
+              message: `Rejected unsupported upload MIME type: ${cleanMime || 'unknown'}`,
+            },
+            req.headers.authorization
+          );
+          res.status(400).json({
+            ok: false,
+            error: 'Only PNG, JPEG, WEBP, and GIF images are allowed.',
+          });
+          return;
+        }
+
+        const rawB64 = String(dataBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+        if (!rawB64 || rawB64.length > 880_000) {
+          res.status(400).json({
+            ok: false,
+            error: 'Image size must be under 650 KB after compression.',
+          });
+          return;
+        }
+
+        const buf = Buffer.from(rawB64, 'base64');
+        if (!matchesImageMagicBytes(buf, cleanMime)) {
+          emitSecurityEvent(
+            {
+              type: 'suspicious_activity',
+              severity: 'critical',
+              uid: req.user!.uid,
+              email: req.user!.email || '',
+              ipAddress: getClientIp(req),
+              route: '/api/assets/upload',
+              message: `Magic-byte signature mismatch on uploaded image (${cleanMime})`,
+            },
+            req.headers.authorization
+          );
+          res.status(400).json({
+            ok: false,
+            error: 'Invalid or corrupted image file signature.',
+          });
+          return;
+        }
+
+        const assetId = `ast_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+        const saved = await saveMediaAssetToFirestore(
+          {
+            id: assetId,
+            ownerUid: req.user!.uid,
+            mimeType: cleanMime,
+            dataBase64: rawB64,
+            fileName: String(fileName || 'image').slice(0, 180),
+            purpose: resolvedPurpose,
+          },
+          req.headers.authorization
+        );
+
+        if (!saved) {
+          res.status(500).json({
+            ok: false,
+            error: 'Could not persist image asset to database. Please try again.',
+          });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          assetId,
+          url: `/api/assets/${assetId}`,
+        });
+      } catch (error) {
+        res.status(500).json({
+          ok: false,
+          error: error instanceof Error ? error.message : 'Asset upload failed',
+        });
       }
     }
-    res.json({
-      ok: true,
-      url: `${baseUrl}/uploads/${req.file.filename}`,
-      relativeUrl: `/uploads/${req.file.filename}`,
-      localPath: req.file.path,
-      fileName: req.file.originalname,
-      fileSize: req.file.size,
-      mimeType: req.file.mimetype,
-      fileBase64,
+  );
+
+  // Serve Persistent Image Assets safely (blocks SVG/HTML XSS; protects private payment screenshots)
+  app.get('/api/assets/:assetId', async (req, res) => {
+    try {
+      const assetId = String(req.params.assetId || '').trim();
+      if (!/^[a-zA-Z0-9_\-]{4,128}$/.test(assetId)) {
+        res.status(400).json({ ok: false, error: 'Invalid asset ID' });
+        return;
+      }
+
+      const authHeader = req.headers.authorization;
+      const asset = await fetchMediaAssetFromFirestore(assetId, authHeader);
+      if (!asset || !ALLOWED_IMAGE_ASSET_MIMES.has(asset.mimeType)) {
+        res.status(404).json({ ok: false, error: 'Asset not found' });
+        return;
+      }
+
+      if (asset.purpose === 'payment_screenshot') {
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+          res.status(401).json({ ok: false, error: 'Authentication required to view payment screenshots.' });
+          return;
+        }
+        const verifier = hooks.verifyToken;
+        try {
+          const identity = verifier
+            ? await verifier(authHeader.slice('Bearer '.length).trim())
+            : await (await import('./firebaseAuthMiddleware.ts')).verifyFirebaseJwtWithGoogleCerts(
+                authHeader.slice('Bearer '.length).trim()
+              );
+          const admin = await isCallerAdmin(identity, authHeader);
+          if (!admin && asset.ownerUid !== identity.uid) {
+            res.status(403).json({ ok: false, error: 'Forbidden' });
+            return;
+          }
+        } catch {
+          res.status(401).json({ ok: false, error: 'Invalid authentication token.' });
+          return;
+        }
+      }
+
+      const buf = Buffer.from(asset.dataBase64, 'base64');
+      res.setHeader('Content-Type', asset.mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox;");
+      res.setHeader(
+        'Cache-Control',
+        asset.purpose === 'payment_screenshot' ? 'private, max-age=300' : 'public, max-age=86400'
+      );
+      res.send(buf);
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to load asset',
+      });
+    }
+  });
+
+  app.post('/api/upload', uploadLimiter, requireAuth, enforceNotUnderMaintenance, (req: AuthRequest, res) => {
+    upload.single('file')(req, res, (err) => {
+      if (err) {
+        emitSecurityEvent(
+          {
+            type: 'suspicious_activity',
+            severity: 'warning',
+            uid: req.user?.uid,
+            email: req.user?.email,
+            ipAddress: getClientIp(req),
+            route: '/api/upload',
+            message: err instanceof Error ? err.message : 'Disallowed upload rejected',
+          },
+          req.headers.authorization
+        );
+        res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Upload rejected' });
+        return;
+      }
+      if (!req.file) {
+        res.status(400).json({ ok: false, error: 'No file uploaded' });
+        return;
+      }
+      const baseUrl = resolvePublicBaseUrl(req);
+      let fileBase64 = '';
+      if (req.file.size <= 3.5 * 1024 * 1024) {
+        try {
+          fileBase64 = fs.readFileSync(req.file.path).toString('base64');
+        } catch {
+          fileBase64 = '';
+        }
+      }
+      res.json({
+        ok: true,
+        url: `${baseUrl}/uploads/${req.file.filename}`,
+        relativeUrl: `/uploads/${req.file.filename}`,
+        localPath: req.file.path,
+        fileName: req.file.originalname,
+        fileSize: req.file.size,
+        mimeType: req.file.mimetype,
+        fileBase64,
+      });
     });
   });
 
-  // Secure Telegram Media Proxy (never exposes bot token to frontend)
+  // Secure Telegram Media Proxy (never exposes bot token to frontend; blocks SVG/HTML XSS)
   app.get('/api/media/telegram/:botId/:fileId', async (req, res) => {
     try {
-      const botId = String(req.params.botId || '');
-      const fileId = String(req.params.fileId || '');
+      const botId = String(req.params.botId || '').trim();
+      const fileId = String(req.params.fileId || '').trim();
+      if (!/^[a-zA-Z0-9_\-]{1,128}$/.test(botId) || !/^[a-zA-Z0-9_\-]{4,256}$/.test(fileId)) {
+        res.status(400).json({ ok: false, error: 'Invalid media identifier.' });
+        return;
+      }
       const entry = await resolveBotEntry(botId);
       if (!entry) {
-        res.status(404).json({ error: 'Bot not found in active vault' });
+        res.status(404).json({ ok: false, error: 'Bot not found in active vault' });
         return;
       }
       const streamUrl = await getTelegramFileStreamUrl(entry.plainToken, fileId);
       if (!streamUrl) {
-        res.status(404).json({ error: 'Telegram file not found' });
+        res.status(404).json({ ok: false, error: 'Telegram file not found' });
         return;
       }
-      const upstream = await fetch(streamUrl);
+      const upstream = await fetch(streamUrl, { signal: AbortSignal.timeout(15000) });
       if (!upstream.ok || !upstream.body) {
-        res.status(502).json({ error: 'Failed to download Telegram media' });
+        res.status(502).json({ ok: false, error: 'Failed to download Telegram media' });
         return;
       }
-      const ct = upstream.headers.get('content-type');
-      if (ct) res.setHeader('Content-Type', ct);
+      const rawCt = (upstream.headers.get('content-type') || 'application/octet-stream').toLowerCase();
+      const safeCt =
+        rawCt.includes('html') || rawCt.includes('svg') || rawCt.includes('javascript') || rawCt.includes('xml')
+          ? 'application/octet-stream'
+          : rawCt;
+      res.setHeader('Content-Type', safeCt);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (!safeCt.startsWith('image/') && !safeCt.startsWith('audio/') && !safeCt.startsWith('video/')) {
+        res.setHeader('Content-Disposition', 'attachment');
+      }
       const buf = Buffer.from(await upstream.arrayBuffer());
       res.send(buf);
     } catch (error) {
-      res.status(500).json({ error: error instanceof Error ? error.message : 'Media proxy failed' });
+      res.status(500).json({ ok: false, error: error instanceof Error ? error.message : 'Media proxy failed' });
     }
   });
 
-  // Bootstrap server vault from Firestore after login/redeploy
-  app.post('/api/sync/bootstrap', requireAuth, (req: AuthRequest, res) => {
+  // Bootstrap server vault from Firestore after login/redeploy (strictly tenant-isolated, zero customer cross-read)
+  app.post('/api/sync/bootstrap', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
     try {
-      const { bots, flows } = req.body as {
+      const { bots, flows, userProfile } = req.body as {
         bots?: BotRecord[];
         flows?: FlowRecord[];
+        userProfile?: UserProfileRecord;
       };
+
+      if (userProfile && userProfile.uid === req.user!.uid) {
+        runtimeVault.setUserProfile(userProfile);
+      }
 
       let loadedBots = 0;
       if (Array.isArray(bots)) {
         for (const bot of bots) {
-          if (bot.encryptedToken) {
-            try {
-              const plain = decryptToken(bot.encryptedToken);
-              runtimeVault.setBot(bot, plain);
-              loadedBots++;
-            } catch (err) {
-              console.warn(`Could not decrypt token for bot ${bot.id}:`, err);
-            }
+          if (!bot?.id || !bot.encryptedToken) continue;
+          if (bot.ownerUid !== req.user!.uid) continue;
+          try {
+            const plain = decryptToken(bot.encryptedToken);
+            runtimeVault.setBot(bot, plain);
+            loadedBots++;
+          } catch (err) {
+            console.warn(`Could not decrypt token for bot ${bot.id}:`, err);
           }
         }
       }
 
       if (Array.isArray(flows)) {
-        runtimeVault.syncFlows(flows);
+        runtimeVault.syncFlowsForOwner(req.user!.uid, flows);
       }
 
-      const pendingEvents = runtimeVault.drainPendingEvents();
+      const pendingEvents = runtimeVault.drainPendingEventsForOwner(req.user!.uid);
       res.json({
         ok: true,
         loadedBots,
@@ -576,12 +1424,52 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         pendingEvents,
       });
     } catch (error) {
-      res.status(500).json({ error: error instanceof Error ? error.message : 'Bootstrap failed' });
+      res.status(500).json({ ok: false, error: error instanceof Error ? error.message : 'Bootstrap failed' });
     }
   });
 
-  // Serverless-friendly Telegram polling endpoint (called by client when WebSocket is unavailable)
-  app.post('/api/sync/poll', requireAuth, async (req: AuthRequest, res) => {
+  // Sync user subscription profile into server vault (called on login & by Admin updates)
+  app.post('/api/sync/user-profile', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const { profile } = (req.body || {}) as { profile?: UserProfileRecord };
+      if (!profile || !profile.uid) {
+        res.status(400).json({ ok: false, error: 'Invalid user profile payload.' });
+        return;
+      }
+      const admin = await isCallerAdmin(req.user!, req.headers.authorization);
+      if (profile.uid !== req.user!.uid && !admin) {
+        emitSecurityEvent(
+          {
+            type: 'unauthorized_access',
+            severity: 'warning',
+            uid: req.user!.uid,
+            email: req.user!.email || '',
+            ipAddress: getClientIp(req),
+            route: '/api/sync/user-profile',
+            message: 'Attempted to sync another user profile',
+          },
+          req.headers.authorization
+        );
+        res.status(403).json({ ok: false, error: 'Forbidden' });
+        return;
+      }
+      if (!admin) {
+        const remote = await fetchUserProfileFromFirestore(req.user!.uid, req.headers.authorization);
+        if (remote) {
+          runtimeVault.setUserProfile(remote);
+          res.json({ ok: true });
+          return;
+        }
+      }
+      runtimeVault.setUserProfile(profile);
+      res.json({ ok: true });
+    } catch (error) {
+      res.status(500).json({ ok: false, error: error instanceof Error ? error.message : 'Sync failed' });
+    }
+  });
+
+  // Telegram polling endpoint (strict ownerUid isolation; blocked when Maintenance ON for non-admins)
+  app.post('/api/sync/poll', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
     try {
       const { bots, flows, offsets } = req.body as {
         bots?: BotRecord[];
@@ -590,7 +1478,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       };
 
       if (Array.isArray(flows)) {
-        runtimeVault.syncFlows(flows);
+        runtimeVault.syncFlowsForOwner(req.user!.uid, flows);
       }
 
       const nextOffsets: Record<string, number> = { ...(offsets || {}) };
@@ -599,6 +1487,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       if (Array.isArray(bots)) {
         for (const bot of bots) {
           if (
+            !bot?.id ||
             bot.platform !== 'telegram' ||
             bot.status !== 'connected' ||
             bot.syncMode !== 'polling' ||
@@ -606,18 +1495,22 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
           ) {
             continue;
           }
+          if (bot.ownerUid !== req.user!.uid) continue;
 
-          let plainToken = runtimeVault.getBot(bot.id)?.plainToken || '';
-          if (!plainToken) {
-            try {
-              plainToken = decryptToken(bot.encryptedToken);
-              runtimeVault.setBot(bot, plainToken);
-            } catch {
-              continue;
-            }
+          if (!runtimeVault.acquirePollLock(bot.id, 8000)) {
+            continue;
           }
-
           try {
+            let plainToken = runtimeVault.getBot(bot.id)?.plainToken || '';
+            if (!plainToken) {
+              try {
+                plainToken = decryptToken(bot.encryptedToken);
+                runtimeVault.setBot(bot, plainToken);
+              } catch {
+                continue;
+              }
+            }
+
             const knownOffset =
               nextOffsets[bot.id] ?? runtimeVault.getBot(bot.id)?.lastTelegramUpdateId;
             const updates = await fetchTelegramUpdates(
@@ -630,19 +1523,33 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
                 nextOffsets[bot.id] = uid;
                 runtimeVault.setTelegramOffset(bot.id, uid);
               }
-              await processTelegramUpdate(bot, plainToken, upd);
+              await processTelegramUpdate(bot, plainToken, upd, req.headers.authorization);
               processedCount++;
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             if (!msg.includes('terminated by other getUpdates')) {
               console.warn(`Sync poll notice (${bot.name}): ${msg}`);
+              emitSecurityEvent(
+                {
+                  type: 'api_error',
+                  severity: 'warning',
+                  uid: req.user!.uid,
+                  email: req.user!.email || '',
+                  route: '/api/sync/poll',
+                  message: `Telegram polling error on ${bot.name}: ${msg}`,
+                },
+                req.headers.authorization
+              );
             }
+          } finally {
+            runtimeVault.releasePollLock(bot.id);
           }
         }
       }
 
-      res.json({ ok: true, processedCount, offsets: nextOffsets });
+      const pendingEvents = runtimeVault.drainPendingEventsForOwner(req.user!.uid);
+      res.json({ ok: true, processedCount, offsets: nextOffsets, pendingEvents });
     } catch (error) {
       res.status(500).json({
         ok: false,
@@ -651,26 +1558,26 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
     }
   });
 
-  app.post('/api/sync/flows', requireAuth, (req: AuthRequest, res) => {
+  app.post('/api/sync/flows', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
     const { flows } = req.body as { flows?: FlowRecord[] };
     if (Array.isArray(flows)) {
-      runtimeVault.syncFlows(flows);
+      runtimeVault.syncFlowsForOwner(req.user!.uid, flows);
     }
     res.json({ ok: true, count: Array.isArray(flows) ? flows.length : 0 });
   });
 
-  app.post('/api/sync/ack', requireAuth, (req: AuthRequest, res) => {
+  app.post('/api/sync/ack', requireAuth, async (req: AuthRequest, res) => {
     const { eventIds } = req.body as { eventIds?: string[] };
     if (Array.isArray(eventIds)) {
       for (const id of eventIds) {
-        runtimeVault.ackPendingEvent(id);
+        runtimeVault.ackPendingEvent(id, req.user!.uid);
       }
     }
     res.json({ ok: true });
   });
 
-  // Verify token against REAL Telegram or Viber Bot API & encrypt for Firestore
-  app.post('/api/bots/verify', requireAuth, async (req: AuthRequest, res) => {
+  // Verify token against REAL Telegram or Viber Bot API, enforce platform + total bot quotas, & diagnose reachability
+  app.post('/api/bots/verify', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
     try {
       const { botId, name, platform, token, encryptedToken, syncMode, webhookBaseUrl } =
         (req.body || {}) as {
@@ -683,12 +1590,73 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
           webhookBaseUrl?: string;
         };
 
+      if (!botId || !/^[a-zA-Z0-9_\-]{1,128}$/.test(botId)) {
+        res.status(400).json({ ok: false, error: 'Invalid bot ID format.' });
+        return;
+      }
+
+      const ownership = await assertStrictBotOwner(botId, req);
+      if (!ownership.allowed) {
+        res.status(403).json({ ok: false, error: 'Forbidden: You do not own this bot.' });
+        return;
+      }
+
+      const isAdminCaller = await isCallerAdmin(req.user!, req.headers.authorization);
+
+      // Enforce per-platform & total bot quotas on new bot creation
+      if (!isAdminCaller) {
+        const sub = await checkOwnerSubscription(
+          req.user!.uid,
+          req.user!.email,
+          req.headers.authorization
+        );
+        const [fsBots, vaultBots] = await Promise.all([
+          fetchUserBotsFromFirestore(req.user!.uid, req.headers.authorization),
+          Promise.resolve(runtimeVault.getBotsByOwner(req.user!.uid)),
+        ]);
+        const mergedBotsMap = new Map<string, BotRecord>();
+        for (const b of fsBots) mergedBotsMap.set(b.id, b);
+        for (const v of vaultBots) mergedBotsMap.set(v.bot.id, v.bot);
+
+        const isNewBot = !mergedBotsMap.has(botId);
+        if (isNewBot) {
+          const viberCount = Array.from(mergedBotsMap.values()).filter(
+            (b) => b.platform === 'viber'
+          ).length;
+          const telegramCount = Array.from(mergedBotsMap.values()).filter(
+            (b) => b.platform === 'telegram'
+          ).length;
+
+          if (platform === 'viber' && viberCount >= sub.maxViberBots) {
+            res.status(403).json({
+              ok: false,
+              error: `သင့် Plan (${sub.planName}) တွင် Viber Bot အများဆုံး ${sub.maxViberBots} ခုသာ ထည့်သွင်းခွင့်ပြုထားပါသည်။ Plan မြှင့်တင်ရန် Payments & Plans စာမျက်နှာမှ ငွေပေးချေတောင်းဆိုနိုင်ပါသည်။`,
+            });
+            return;
+          }
+          if (platform === 'telegram' && telegramCount >= sub.maxTelegramBots) {
+            res.status(403).json({
+              ok: false,
+              error: `သင့် Plan (${sub.planName}) တွင် Telegram Bot အများဆုံး ${sub.maxTelegramBots} ခုသာ ထည့်သွင်းခွင့်ပြုထားပါသည်။ Plan မြှင့်တင်ရန် Payments & Plans စာမျက်နှာမှ ငွေပေးချေတောင်းဆိုနိုင်ပါသည်။`,
+            });
+            return;
+          }
+          if (mergedBotsMap.size >= sub.maxBots) {
+            res.status(403).json({
+              ok: false,
+              error: `သင့်အကောင့် Plan တွင် Bot စုစုပေါင်း အများဆုံး ${sub.maxBots} ခုသာ ထည့်သွင်းခွင့်ပြုထားပါသည်။`,
+            });
+            return;
+          }
+        }
+      }
+
       let plainToken = token?.trim() || '';
       if (!plainToken && encryptedToken) {
         plainToken = decryptToken(encryptedToken);
       }
-      if (!plainToken && botId) {
-        plainToken = (await resolveBotEntry(botId))?.plainToken || '';
+      if (!plainToken && ownership.entry) {
+        plainToken = ownership.entry.plainToken;
       }
       if (!plainToken) {
         res.status(400).json({ ok: false, error: 'Bot API token is required.' });
@@ -701,6 +1669,17 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
           : await testViberBot(plainToken);
 
       if (!testResult.ok) {
+        emitSecurityEvent(
+          {
+            type: 'api_error',
+            severity: 'warning',
+            uid: req.user!.uid,
+            email: req.user!.email || '',
+            route: '/api/bots/verify',
+            message: `${platform} bot verification failed: ${testResult.error || 'Invalid token'}`,
+          },
+          req.headers.authorization
+        );
         res.status(400).json({ ok: false, error: testResult.error });
         return;
       }
@@ -714,27 +1693,40 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         resolvedMode === 'polling' ? 'polling' : 'unset';
       let webhookError = '';
       let activeWebhookUrl = testResult.webhookUrl || '';
+      let reachability: Awaited<ReturnType<typeof diagnoseWebhookReachability>> | null = null;
 
       if (platform === 'telegram') {
         if (resolvedMode === 'polling') {
           await deleteTelegramWebhook(plainToken);
           webhookStatus = 'polling';
           activeWebhookUrl = '';
-        } else if (targetWebhookUrl.startsWith('https://')) {
-          const wh = await setTelegramWebhook(plainToken, targetWebhookUrl);
-          if (wh.ok) {
-            webhookStatus = 'active';
-            activeWebhookUrl = targetWebhookUrl;
-          } else {
-            webhookStatus = 'error';
-            webhookError = wh.error || 'Webhook registration failed';
-          }
         } else {
-          webhookStatus = 'pending';
-          activeWebhookUrl = targetWebhookUrl;
+          reachability = await diagnoseWebhookReachability(baseUrl);
+          if (!reachability.reachable && reachability.blockedByAuthProxy) {
+            webhookStatus = 'error';
+            webhookError = reachability.reason || 'Preview URL blocks external webhooks.';
+          } else if (targetWebhookUrl.startsWith('https://')) {
+            const secretToken = deriveTelegramSecretToken(botId);
+            const wh = await setTelegramWebhook(plainToken, targetWebhookUrl, secretToken);
+            if (wh.ok) {
+              webhookStatus = 'active';
+              activeWebhookUrl = targetWebhookUrl;
+            } else {
+              webhookStatus = 'error';
+              webhookError = wh.error || 'Webhook registration failed';
+            }
+          } else {
+            webhookStatus = 'pending';
+            activeWebhookUrl = targetWebhookUrl;
+            webhookError = reachability.reason || '';
+          }
         }
       } else if (platform === 'viber') {
-        if (targetWebhookUrl.startsWith('https://')) {
+        reachability = await diagnoseWebhookReachability(baseUrl);
+        if (reachability.blockedByAuthProxy) {
+          webhookStatus = 'error';
+          webhookError = reachability.reason || 'Preview URL blocks external Viber webhooks.';
+        } else if (targetWebhookUrl.startsWith('https://')) {
           const wh = await setViberWebhook(plainToken, targetWebhookUrl);
           if (wh.ok) {
             webhookStatus = 'active';
@@ -746,6 +1738,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         } else {
           webhookStatus = 'pending';
           activeWebhookUrl = targetWebhookUrl;
+          webhookError = reachability.reason || '';
         }
       }
 
@@ -755,7 +1748,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
 
       const botRecord: BotRecord = {
         id: botId,
-        ownerUid: req.user!.uid,
+        ownerUid: ownership.entry?.bot.ownerUid || req.user!.uid,
         name: name || testResult.displayName || `${platform} Bot`,
         platform,
         status: 'connected',
@@ -768,6 +1761,9 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         syncMode: resolvedMode,
         lastSyncAt: nowIso,
         lastError: webhookError,
+        healthStatus: webhookStatus === 'error' ? 'webhook_error' : 'connected',
+        lastCheckedAt: nowIso,
+        healthErrorDetails: webhookError || 'Verified OK',
       };
 
       runtimeVault.setBot(botRecord, plainToken);
@@ -785,6 +1781,10 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         syncMode: botRecord.syncMode,
         lastSyncAt: nowIso,
         lastError: webhookError,
+        healthStatus: botRecord.healthStatus,
+        lastCheckedAt: nowIso,
+        healthErrorDetails: botRecord.healthErrorDetails,
+        reachability,
       });
     } catch (error) {
       res.status(500).json({
@@ -794,9 +1794,85 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
     }
   });
 
-  app.post('/api/bots/:botId/webhook', requireAuth, async (req: AuthRequest, res) => {
+  // Live technical diagnostics endpoint (Owner or Admin technical check — NO customer data)
+  app.post('/api/bots/:botId/diagnose', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    try {
+      const botId = String(req.params.botId || '').trim();
+      const ownership = await assertBotTechnicalAccess(botId, req);
+      if (!ownership.allowed) {
+        res.status(403).json({ ok: false, error: 'Forbidden' });
+        return;
+      }
+
+      const { encryptedToken, platform, baseUrlOverride } = (req.body || {}) as {
+        encryptedToken?: string;
+        platform?: Platform;
+        baseUrlOverride?: string;
+      };
+
+      let plainToken = ownership.entry?.plainToken || '';
+      if (!plainToken && encryptedToken) {
+        plainToken = decryptToken(encryptedToken);
+      }
+      if (!plainToken) {
+        res.status(400).json({ ok: false, error: 'Bot token not found.' });
+        return;
+      }
+
+      const resolvedPlatform = ownership.entry?.bot.platform || platform || 'telegram';
+      const baseUrl = (baseUrlOverride || resolvePublicBaseUrl(req)).replace(/\/+$/, '');
+
+      if (resolvedPlatform === 'facebook') {
+        const fbCheck = await verifyFacebookPageTokenAndSubscription(
+          ownership.entry?.bot.botPlatformId || '',
+          plainToken
+        );
+        const reachability = await diagnoseWebhookReachability(baseUrl);
+        res.json({
+          ok: true,
+          platform: resolvedPlatform,
+          botTest: {
+            ok: fbCheck.ok,
+            platformId: ownership.entry?.bot.botPlatformId || '',
+            displayName: fbCheck.pageName || ownership.entry?.bot.name || 'Facebook Page',
+            webhookUrl: fbCheck.subscribed ? `${baseUrl}/api/webhooks/facebook` : '',
+            error: fbCheck.error,
+          },
+          reachability,
+          testedBaseUrl: baseUrl,
+        });
+        return;
+      }
+
+      const [botTest, reachability] = await Promise.all([
+        resolvedPlatform === 'telegram' ? testTelegramBot(plainToken) : testViberBot(plainToken),
+        diagnoseWebhookReachability(baseUrl),
+      ]);
+
+      res.json({
+        ok: true,
+        platform: resolvedPlatform,
+        botTest,
+        reachability,
+        testedBaseUrl: baseUrl,
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Diagnostics failed',
+      });
+    }
+  });
+
+  app.post('/api/bots/:botId/webhook', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
     try {
       const botId = String(req.params.botId);
+      const ownership = await assertStrictBotOwner(botId, req);
+      if (!ownership.allowed) {
+        res.status(403).json({ ok: false, error: 'Forbidden: You do not own this bot.' });
+        return;
+      }
+
       const { action, webhookUrl, encryptedToken, platform } = req.body as {
         action: 'set' | 'remove' | 'polling';
         webhookUrl?: string;
@@ -804,7 +1880,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         platform: 'viber' | 'telegram';
       };
 
-      const entry = await resolveBotEntry(botId);
+      const entry = ownership.entry;
       let plainToken = entry?.plainToken || '';
       if (!plainToken && encryptedToken) {
         plainToken = decryptToken(encryptedToken);
@@ -816,6 +1892,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
 
       const targetUrl =
         webhookUrl?.trim() || `${resolvePublicBaseUrl(req)}/api/webhooks/${platform}/${botId}`;
+      const baseOrigin = targetUrl.replace(/\/api\/webhooks\/.*$/, '');
 
       if (platform === 'telegram') {
         if (action === 'polling') {
@@ -824,6 +1901,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
             entry.bot.syncMode = 'polling';
             entry.bot.webhookStatus = 'polling';
             entry.bot.webhookUrl = '';
+            entry.bot.lastError = del.error || '';
             runtimeVault.setBot(entry.bot, plainToken);
           }
           res.json({ ok: del.ok, webhookStatus: 'polling', webhookUrl: '', error: del.error });
@@ -834,17 +1912,32 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
           res.json({ ok: del.ok, webhookStatus: 'unset', webhookUrl: '', error: del.error });
           return;
         }
-        const setRes = await setTelegramWebhook(plainToken, targetUrl);
+
+        const reachability = await diagnoseWebhookReachability(baseOrigin);
+        if (reachability.blockedByAuthProxy) {
+          res.json({
+            ok: false,
+            webhookStatus: 'error',
+            webhookUrl: targetUrl,
+            reachability,
+            error: reachability.reason,
+          });
+          return;
+        }
+        const secretToken = deriveTelegramSecretToken(botId);
+        const setRes = await setTelegramWebhook(plainToken, targetUrl, secretToken);
         if (entry && setRes.ok) {
           entry.bot.syncMode = 'webhook';
           entry.bot.webhookStatus = 'active';
           entry.bot.webhookUrl = targetUrl;
+          entry.bot.lastError = '';
           runtimeVault.setBot(entry.bot, plainToken);
         }
         res.json({
           ok: setRes.ok,
           webhookStatus: setRes.ok ? 'active' : 'error',
           webhookUrl: targetUrl,
+          reachability,
           error: setRes.error,
         });
         return;
@@ -856,16 +1949,29 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         res.json({ ok: rem.ok, webhookStatus: 'unset', webhookUrl: '', error: rem.error });
         return;
       }
+      const reachability = await diagnoseWebhookReachability(baseOrigin);
+      if (reachability.blockedByAuthProxy) {
+        res.json({
+          ok: false,
+          webhookStatus: 'error',
+          webhookUrl: targetUrl,
+          reachability,
+          error: reachability.reason,
+        });
+        return;
+      }
       const vRes = await setViberWebhook(plainToken, targetUrl);
       if (entry && vRes.ok) {
         entry.bot.webhookStatus = 'active';
         entry.bot.webhookUrl = targetUrl;
+        entry.bot.lastError = '';
         runtimeVault.setBot(entry.bot, plainToken);
       }
       res.json({
         ok: vRes.ok,
         webhookStatus: vRes.ok ? 'active' : 'error',
         webhookUrl: targetUrl,
+        reachability,
         error: vRes.error,
       });
     } catch (error) {
@@ -876,24 +1982,44 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
     }
   });
 
-  app.post('/api/bots/:botId/disconnect', requireAuth, async (req: AuthRequest, res) => {
+  app.post('/api/bots/:botId/disconnect', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
     const botId = String(req.params.botId);
-    const entry = runtimeVault.getBot(botId);
-    if (entry) {
-      entry.bot.status = 'disconnected';
-      runtimeVault.setBot(entry.bot, entry.plainToken);
+    const ownership = await assertStrictBotOwner(botId, req);
+    if (!ownership.allowed) {
+      res.status(403).json({ ok: false, error: 'Forbidden' });
+      return;
+    }
+    if (ownership.entry) {
+      ownership.entry.bot.status = 'disconnected';
+      runtimeVault.setBot(ownership.entry.bot, ownership.entry.plainToken);
     }
     res.json({ ok: true });
   });
 
-  app.delete('/api/bots/:botId', requireAuth, (req: AuthRequest, res) => {
-    runtimeVault.deleteBot(String(req.params.botId));
+  app.delete('/api/bots/:botId', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    const botId = String(req.params.botId);
+    const ownership = await assertStrictBotOwner(botId, req);
+    if (!ownership.allowed) {
+      res.status(403).json({ ok: false, error: 'Forbidden' });
+      return;
+    }
+    runtimeVault.deleteBot(botId);
     res.json({ ok: true });
   });
 
-  // Send real reply to customer in Inbox
-  app.post('/api/messages/send', requireAuth, async (req: AuthRequest, res) => {
+  // Send real reply to customer in Inbox (Strict Owner Only + Maintenance Gate)
+  app.post('/api/messages/send', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
     try {
+      const sub = await checkOwnerSubscription(
+        req.user!.uid,
+        req.user!.email,
+        req.headers.authorization
+      );
+      if (!sub.active) {
+        res.status(403).json({ ok: false, error: sub.reason });
+        return;
+      }
+
       const {
         botId,
         platformUserId,
@@ -918,11 +2044,22 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         fileName?: string;
         fileSize?: number;
         encryptedToken?: string;
-        platform?: 'viber' | 'telegram';
+        platform?: Platform;
         botName?: string;
       };
 
-      const entry = await resolveBotEntry(botId);
+      const ownership = await assertStrictBotOwner(botId, req);
+      if (!ownership.allowed) {
+        res.status(403).json({ ok: false, error: 'Forbidden: Bot does not belong to your account.' });
+        return;
+      }
+
+      if (mediaUrl && !isSafeMediaUrl(mediaUrl)) {
+        res.status(400).json({ ok: false, error: 'Unsafe or invalid media URL.' });
+        return;
+      }
+
+      const entry = ownership.entry;
       const plainToken =
         entry?.plainToken || (encryptedToken ? decryptToken(encryptedToken) : '');
       const resolvedPlatform = entry?.bot.platform || platform;
@@ -952,6 +2089,12 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
               localFilePath,
               fileBase64,
             })
+          : resolvedPlatform === 'facebook'
+          ? await sendFacebookMessage(entry?.bot.botPlatformId || '', plainToken, platformUserId, {
+              messageType,
+              text,
+              mediaUrl,
+            })
           : await sendViberMessage(plainToken, platformUserId, {
               messageType,
               text,
@@ -976,8 +2119,18 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
   });
 
   // Real Broadcast Queue Processor with Rate Limiting, Deduplication & Cancellation
-  app.post('/api/broadcasts/send', requireAuth, async (req: AuthRequest, res) => {
+  app.post('/api/broadcasts/send', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
     try {
+      const sub = await checkOwnerSubscription(
+        req.user!.uid,
+        req.user!.email,
+        req.headers.authorization
+      );
+      if (!sub.active) {
+        res.status(403).json({ ok: false, error: sub.reason });
+        return;
+      }
+
       const {
         broadcastId,
         botId,
@@ -994,10 +2147,16 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         encryptedToken,
         platform,
         botName,
+        messagingTag,
       } = req.body as {
         broadcastId: string;
         botId: string;
-        recipients: Array<{ customerId: string; platformUserId: string; displayName: string }>;
+        recipients: Array<{
+          customerId: string;
+          platformUserId: string;
+          displayName: string;
+          lastIncomingAt?: string;
+        }>;
         messageType: MessageType;
         text?: string;
         mediaUrl?: string;
@@ -1008,9 +2167,21 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         dedupeKey?: string;
         rateLimitMs?: number;
         encryptedToken?: string;
-        platform?: 'viber' | 'telegram';
+        platform?: Platform;
         botName?: string;
+        messagingTag?: BroadcastMessagingTag;
       };
+
+      const ownership = await assertStrictBotOwner(botId, req);
+      if (!ownership.allowed) {
+        res.status(403).json({ ok: false, error: 'Forbidden: Bot does not belong to your account.' });
+        return;
+      }
+
+      if (mediaUrl && !isSafeMediaUrl(mediaUrl)) {
+        res.status(400).json({ ok: false, error: 'Unsafe or invalid media URL.' });
+        return;
+      }
 
       if (!Array.isArray(recipients) || recipients.length === 0) {
         res.status(400).json({ ok: false, error: 'At least one eligible recipient is required.' });
@@ -1018,7 +2189,8 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       }
 
       if (dedupeKey) {
-        const prev = recentBroadcastKeys.get(dedupeKey);
+        const scopedKey = `${req.user!.uid}:${dedupeKey}`;
+        const prev = recentBroadcastKeys.get(scopedKey);
         if (prev && Date.now() - prev < 3 * 60 * 1000) {
           res.status(409).json({
             ok: false,
@@ -1026,10 +2198,10 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
           });
           return;
         }
-        recentBroadcastKeys.set(dedupeKey, Date.now());
+        recentBroadcastKeys.set(scopedKey, Date.now());
       }
 
-      const entry = await resolveBotEntry(botId);
+      const entry = ownership.entry;
       const plainToken =
         entry?.plainToken || (encryptedToken ? decryptToken(encryptedToken) : '');
       const resolvedPlatform = entry?.bot.platform || platform;
@@ -1051,35 +2223,80 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         new Map(recipients.map((r) => [r.platformUserId, r])).values()
       );
 
-      const controller = runtimeVault.registerBroadcastController(broadcastId);
-      const delayMs = Math.min(Math.max(Number(rateLimitMs || 150), 80), 5000);
       const ownerUid = req.user!.uid;
+      const authHeader = req.headers.authorization;
+      const controller = runtimeVault.registerBroadcastController(broadcastId, ownerUid);
+      const delayMs = Math.min(Math.max(Number(rateLimitMs || 150), 80), 5000);
+      const resolvedTag: BroadcastMessagingTag =
+        messagingTag &&
+        ['CONFIRMED_EVENT_UPDATE', 'POST_PURCHASE_UPDATE', 'ACCOUNT_UPDATE'].includes(messagingTag)
+          ? messagingTag
+          : 'RESPONSE';
 
       const runQueue = async () => {
         let successCount = 0;
         let failedCount = 0;
+        const deliveryReport: BroadcastDeliveryReportItem[] = [];
 
         for (const recipient of uniqueRecipients) {
           if (controller.cancelled) break;
 
-          const sendRes =
-            resolvedPlatform === 'telegram'
-              ? await sendTelegramMessage(plainToken, recipient.platformUserId, {
+          let sendRes: { ok: boolean; platformMessageId?: string; error?: string };
+
+          if (resolvedPlatform === 'facebook') {
+            if (resolvedTag === 'RESPONSE') {
+              const win = checkFacebook24HourWindow(recipient.lastIncomingAt);
+              if (!win.within24h) {
+                sendRes = {
+                  ok: false,
+                  error:
+                    'Outside Meta 24-hour standard messaging window (customer must message within 24h or select a Meta-approved non-promotional tag).',
+                };
+              } else {
+                sendRes = await sendFacebookMessage(
+                  entry?.bot.botPlatformId || '',
+                  plainToken,
+                  recipient.platformUserId,
+                  {
+                    messageType,
+                    text,
+                    mediaUrl,
+                    messagingTag: 'RESPONSE',
+                  }
+                );
+              }
+            } else {
+              sendRes = await sendFacebookMessage(
+                entry?.bot.botPlatformId || '',
+                plainToken,
+                recipient.platformUserId,
+                {
                   messageType,
                   text,
                   mediaUrl,
-                  fileName,
-                  localFilePath,
-                  fileBase64,
-                })
-              : await sendViberMessage(plainToken, recipient.platformUserId, {
-                  messageType,
-                  text,
-                  mediaUrl,
-                  fileName,
-                  fileSize,
-                  senderName: entry?.bot.name || botName || 'FOREVER BOT',
-                });
+                  messagingTag: resolvedTag,
+                }
+              );
+            }
+          } else if (resolvedPlatform === 'telegram') {
+            sendRes = await sendTelegramMessage(plainToken, recipient.platformUserId, {
+              messageType,
+              text,
+              mediaUrl,
+              fileName,
+              localFilePath,
+              fileBase64,
+            });
+          } else {
+            sendRes = await sendViberMessage(plainToken, recipient.platformUserId, {
+              messageType,
+              text,
+              mediaUrl,
+              fileName,
+              fileSize,
+              senderName: entry?.bot.name || botName || 'FOREVER BOT',
+            });
+          }
 
           if (sendRes.ok) {
             successCount++;
@@ -1087,52 +2304,51 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
             failedCount++;
           }
 
+          deliveryReport.push({
+            customerId: recipient.customerId,
+            displayName: recipient.displayName || recipient.platformUserId,
+            status: sendRes.ok ? 'sent' : 'failed',
+            ...(sendRes.error ? { error: maskSensitiveText(sendRes.error).slice(0, 280) } : {}),
+          });
+
           const outMsgId = `msg_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
           const outTimestamp = new Date().toISOString();
 
+          const outPayload = {
+            ownerUid,
+            botId,
+            platform: resolvedPlatform,
+            customerId: recipient.customerId,
+            platformUserId: recipient.platformUserId,
+            messageId: outMsgId,
+            platformMessageId: sendRes.platformMessageId || '',
+            senderType: 'broadcast' as const,
+            messageType,
+            text: text || '',
+            mediaUrl: mediaUrl || '',
+            fileName: fileName || '',
+            status: sendRes.ok ? ('sent' as const) : ('failed' as const),
+            errorMessage: sendRes.error || '',
+            timestampIso: outTimestamp,
+          };
+
           if (IS_SERVERLESS || !hasActiveWsClient(ownerUid)) {
-            await persistOutgoingMessageToFirestore({
-              ownerUid,
-              botId,
-              platform: resolvedPlatform,
-              customerId: recipient.customerId,
-              platformUserId: recipient.platformUserId,
-              messageId: outMsgId,
-              platformMessageId: sendRes.platformMessageId || '',
-              senderType: 'broadcast',
-              messageType,
-              text: text || '',
-              mediaUrl: mediaUrl || '',
-              fileName: fileName || '',
-              status: sendRes.ok ? 'sent' : 'failed',
-              errorMessage: sendRes.error || '',
-              timestampIso: outTimestamp,
-            });
+            const saved = await persistOutgoingMessageToFirestore({ ...outPayload, authHeader });
+            if (!saved) {
+              runtimeVault.queuePendingEvent({ type: 'outgoing_message', payload: outPayload });
+            }
             await updateBroadcastProgressInFirestore({
               broadcastId,
               successCount,
               failedCount,
               status: 'running',
+              deliveryReport,
+              authHeader,
             });
           } else {
             const outEvt = runtimeVault.queuePendingEvent({
               type: 'outgoing_message',
-              payload: {
-                ownerUid,
-                botId,
-                platform: resolvedPlatform,
-                customerId: recipient.customerId,
-                platformUserId: recipient.platformUserId,
-                messageId: outMsgId,
-                platformMessageId: sendRes.platformMessageId || '',
-                senderType: 'broadcast',
-                messageType,
-                text: text || '',
-                mediaUrl: mediaUrl || '',
-                status: sendRes.ok ? 'sent' : 'failed',
-                errorMessage: sendRes.error || '',
-                timestampIso: outTimestamp,
-              },
+              payload: outPayload,
             });
 
             broadcastToClients(ownerUid, {
@@ -1144,6 +2360,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
                 successCount,
                 failedCount,
                 status: 'running',
+                deliveryReport: deliveryReport.slice(0, 100),
                 messagePayload: outEvt.payload,
               },
             });
@@ -1167,6 +2384,8 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
             failedCount,
             status: finalStatus,
             completedAt,
+            deliveryReport,
+            authHeader,
           });
         } else {
           broadcastToClients(ownerUid, {
@@ -1178,10 +2397,11 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
               failedCount,
               status: finalStatus,
               completedAt,
+              deliveryReport: deliveryReport.slice(0, 100),
             },
           });
         }
-        return { successCount, failedCount, finalStatus };
+        return { successCount, failedCount, finalStatus, deliveryReport: deliveryReport.slice(0, 100) };
       };
 
       if (IS_SERVERLESS) {
@@ -1199,13 +2419,16 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
     }
   });
 
-  app.post('/api/broadcasts/:broadcastId/cancel', requireAuth, (req: AuthRequest, res) => {
-    const cancelled = runtimeVault.cancelBroadcast(String(req.params.broadcastId));
+  app.post('/api/broadcasts/:broadcastId/cancel', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    const cancelled = runtimeVault.cancelBroadcast(
+      String(req.params.broadcastId),
+      req.user!.uid
+    );
     res.json({ ok: true, cancelled });
   });
 
-  // Test Flow Automation (Dry Run or Live Send to specific customer)
-  app.post('/api/flows/test', requireAuth, async (req: AuthRequest, res) => {
+  // Test Flow Automation (Strict ownerUid only)
+  app.post('/api/flows/test', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
     try {
       const { flow, sampleText, botId, platformUserId, liveSend } = req.body as {
         flow: FlowRecord;
@@ -1215,8 +2438,33 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         liveSend?: boolean;
       };
 
-      const entry = botId ? await resolveBotEntry(botId) : runtimeVault.getAllBots()[0];
-      const fallbackBot: BotRecord = entry?.bot || {
+      if (liveSend) {
+        const sub = await checkOwnerSubscription(
+          req.user!.uid,
+          req.user!.email,
+          req.headers.authorization
+        );
+        if (!sub.active) {
+          res.status(403).json({ ok: false, error: sub.reason });
+          return;
+        }
+      }
+
+      if (botId) {
+        const ownership = await assertStrictBotOwner(botId, req);
+        if (!ownership.allowed) {
+          res.status(403).json({ ok: false, error: 'Forbidden' });
+          return;
+        }
+      }
+
+      const entry = botId
+        ? await resolveBotEntry(botId, req.headers.authorization)
+        : runtimeVault.getBotsByOwner(req.user!.uid)[0];
+
+      const safeEntry = entry && entry.bot.ownerUid === req.user!.uid ? entry : undefined;
+
+      const fallbackBot: BotRecord = safeEntry?.bot || {
         id: 'dry_run_bot',
         ownerUid: req.user!.uid,
         name: 'Test Bot',
@@ -1226,11 +2474,11 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
 
       const result = await executeFlow(flow, {
         bot: fallbackBot,
-        plainToken: entry?.plainToken || '',
+        plainToken: safeEntry?.plainToken || '',
         platformUserId: platformUserId || 'dry_run_user',
         customerId: 'dry_run_customer',
         incomingText: sampleText || '',
-        dryRun: !liveSend || !entry?.plainToken || !platformUserId,
+        dryRun: !liveSend || !safeEntry?.plainToken || !platformUserId,
       });
 
       res.json({ ok: true, ...result });
@@ -1243,15 +2491,451 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
   });
 
   // ========================
-  // PUBLIC BOT WEBHOOKS
+  // ADMIN CONTROL PLANE ROUTES (Zero Customer Privacy Leak)
+  // ========================
+
+  // Approve or Reject Payment Request (Upgrades User Plan ONLY upon Approve)
+  app.post('/api/admin/payments/:paymentId/decision', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const paymentId = String(req.params.paymentId || '').trim();
+      const { decision, adminNote } = (req.body || {}) as {
+        decision?: 'approved' | 'rejected';
+        adminNote?: string;
+      };
+      if (decision !== 'approved' && decision !== 'rejected') {
+        res.status(400).json({ ok: false, error: 'Decision must be approved or rejected.' });
+        return;
+      }
+
+      const payment = await fetchPaymentRequestFromFirestore(paymentId, req.headers.authorization);
+      if (!payment) {
+        res.status(404).json({ ok: false, error: 'Payment request not found.' });
+        return;
+      }
+
+      let upgradeUser:
+        | {
+            planName: string;
+            planStartDate: string;
+            expiresAt: string;
+            isLifetime: boolean;
+            maxBots: number;
+            maxViberBots: number;
+            maxTelegramBots: number;
+            maxFacebookPages: number;
+          }
+        | undefined;
+
+      if (decision === 'approved') {
+        const pricing =
+          (await fetchPricingConfigFromFirestore(req.headers.authorization)) || DEFAULT_PRICING_CONFIG;
+        const matchedPlan = pricing.plans.find(
+          (p) =>
+            p.id === payment.subscriptionLevelId ||
+            p.name.toLowerCase() === payment.subscriptionLevel.toLowerCase()
+        );
+        const durationDays =
+          typeof matchedPlan?.durationDays === 'number'
+            ? matchedPlan.durationDays
+            : Number(payment.durationDays || 30);
+        const isLifetime = durationDays >= 3650 || matchedPlan?.id === 'lifetime';
+        const now = new Date();
+        const planStartDate = now.toISOString();
+        const expiresAt = isLifetime
+          ? 'lifetime'
+          : new Date(now.getTime() + Math.max(1, durationDays) * 86_400_000).toISOString();
+        const maxViberBots =
+          typeof matchedPlan?.maxViberBots === 'number'
+            ? matchedPlan.maxViberBots
+            : Number(payment.maxViberBots ?? 3);
+        const maxTelegramBots =
+          typeof matchedPlan?.maxTelegramBots === 'number'
+            ? matchedPlan.maxTelegramBots
+            : Number(payment.maxTelegramBots ?? 3);
+        const maxFacebookPages =
+          typeof matchedPlan?.maxFacebookPages === 'number'
+            ? matchedPlan.maxFacebookPages
+            : Number(payment.maxFacebookPages ?? Math.max(2, maxViberBots));
+        const maxBots = Math.max(
+          maxViberBots + maxTelegramBots + maxFacebookPages,
+          typeof matchedPlan?.maxBots === 'number'
+            ? matchedPlan.maxBots
+            : maxViberBots + maxTelegramBots + maxFacebookPages
+        );
+
+        upgradeUser = {
+          planName: matchedPlan?.name || payment.subscriptionLevel,
+          planStartDate,
+          expiresAt,
+          isLifetime,
+          maxBots,
+          maxViberBots,
+          maxTelegramBots,
+          maxFacebookPages,
+        };
+      }
+
+      const ok = await decidePaymentRequestInFirestore({
+        payment,
+        decision,
+        adminNote: String(adminNote || '').slice(0, 500),
+        reviewedByEmail: req.user!.email || req.user!.uid,
+        upgradeUser,
+        authHeader: req.headers.authorization,
+      });
+
+      if (!ok) {
+        res.status(500).json({ ok: false, error: 'Failed to update payment & subscription in database.' });
+        return;
+      }
+
+      if (decision === 'approved' && upgradeUser) {
+        const existingProfile =
+          runtimeVault.getUserProfile(payment.uid) ||
+          (await fetchUserProfileFromFirestore(payment.uid, req.headers.authorization));
+        if (existingProfile) {
+          runtimeVault.setUserProfile({
+            ...existingProfile,
+            ...upgradeUser,
+            lastPaymentStatus: 'approved',
+          });
+        }
+      }
+
+      emitAdminAudit(req, {
+        action: decision === 'approved' ? 'PAYMENT_APPROVED' : 'PAYMENT_REJECTED',
+        targetType: 'payment',
+        targetId: paymentId,
+        summary: `${decision.toUpperCase()} payment ${payment.amount} (${payment.bankType}, Tx: ${payment.transactionId}) for ${payment.userEmail} -> ${payment.subscriptionLevel}`,
+      });
+
+      res.json({ ok: true, decision, upgradeUser });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Payment decision failed',
+      });
+    }
+  });
+
+  // Admin Bot Inventory (Strictly Technical Metadata Only — Zero Customer Data or Plain Tokens)
+  app.get('/api/admin/bots', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const remoteBots = await fetchAllBotsTechnicalFromFirestore(req.headers.authorization);
+      const vaultBots = runtimeVault.getAllBots();
+      const map = new Map(remoteBots.map((b) => [b.id, b]));
+      for (const vb of vaultBots) {
+        if (!map.has(vb.bot.id)) {
+          map.set(vb.bot.id, {
+            id: vb.bot.id,
+            ownerUid: vb.bot.ownerUid,
+            name: vb.bot.name,
+            platform: vb.bot.platform,
+            status: vb.bot.status,
+            botUsername: vb.bot.botUsername || '',
+            botPlatformId: vb.bot.botPlatformId || '',
+            tokenMasked: vb.bot.tokenMasked || '••••••',
+            webhookStatus: vb.bot.webhookStatus || 'unset',
+            syncMode: vb.bot.syncMode || 'polling',
+            healthStatus: vb.bot.healthStatus || (vb.bot.status === 'connected' ? 'connected' : 'disconnected'),
+            lastCheckedAt: vb.bot.lastCheckedAt || vb.bot.lastSyncAt || '',
+            healthErrorDetails: vb.bot.healthErrorDetails || vb.bot.lastError || '',
+          });
+        }
+      }
+      res.json({ ok: true, bots: Array.from(map.values()) });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to fetch technical bot list',
+      });
+    }
+  });
+
+  // Admin Single Bot Technical Health Check
+  app.post('/api/admin/bots/:botId/health-check', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const botId = String(req.params.botId || '').trim();
+      const fsBot = await fetchBotFromFirestore(botId, req.headers.authorization);
+      const vaultEntry = await resolveBotEntry(botId, req.headers.authorization);
+      const bot = fsBot || vaultEntry?.bot;
+
+      if (!bot) {
+        res.status(404).json({ ok: false, error: 'Bot not found.' });
+        return;
+      }
+
+      let plainToken = vaultEntry?.plainToken || '';
+      if (!plainToken && bot.encryptedToken) {
+        try {
+          plainToken = decryptToken(bot.encryptedToken);
+          runtimeVault.setBot(bot, plainToken);
+        } catch {
+          plainToken = '';
+        }
+      }
+
+      const baseUrl = resolvePublicBaseUrl(req);
+      const report = await runBotTechnicalHealthCheck(bot, plainToken, baseUrl);
+
+      await updateBotHealthInFirestore(
+        bot.id,
+        {
+          healthStatus: report.healthStatus,
+          lastCheckedAt: report.lastCheckedAt,
+          healthErrorDetails: report.errorDetails,
+          webhookStatus:
+            report.healthStatus === 'webhook_error'
+              ? 'error'
+              : report.healthStatus === 'connected' && bot.syncMode === 'webhook'
+              ? 'active'
+              : undefined,
+        },
+        req.headers.authorization
+      );
+
+      if (vaultEntry) {
+        vaultEntry.bot.healthStatus = report.healthStatus;
+        vaultEntry.bot.lastCheckedAt = report.lastCheckedAt;
+        vaultEntry.bot.healthErrorDetails = report.errorDetails;
+        runtimeVault.setBot(vaultEntry.bot, vaultEntry.plainToken);
+      }
+
+      emitAdminAudit(req, {
+        action: 'BOT_HEALTH_CHECK',
+        targetType: 'bot_health',
+        targetId: bot.id,
+        summary: `Checked ${bot.platform} bot "${bot.name}": ${report.healthStatus}`,
+      });
+
+      res.json({ ok: true, report });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Health check failed',
+      });
+    }
+  });
+
+  // Admin Bulk Bot Technical Health Check
+  app.post('/api/admin/bots/health-check-all', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const bots = await fetchAllBotsTechnicalFromFirestore(req.headers.authorization);
+      const baseUrl = resolvePublicBaseUrl(req);
+      const reports = [];
+      for (const techBot of bots.slice(0, 50)) {
+        const fsBot = await fetchBotFromFirestore(techBot.id, req.headers.authorization);
+        const vaultEntry = await resolveBotEntry(techBot.id, req.headers.authorization);
+        const fullBot = fsBot || vaultEntry?.bot;
+        if (!fullBot) continue;
+
+        let plainToken = vaultEntry?.plainToken || '';
+        if (!plainToken && fullBot.encryptedToken) {
+          try {
+            plainToken = decryptToken(fullBot.encryptedToken);
+          } catch {
+            plainToken = '';
+          }
+        }
+        const report = await runBotTechnicalHealthCheck(fullBot, plainToken, baseUrl);
+        await updateBotHealthInFirestore(
+          fullBot.id,
+          {
+            healthStatus: report.healthStatus,
+            lastCheckedAt: report.lastCheckedAt,
+            healthErrorDetails: report.errorDetails,
+          },
+          req.headers.authorization
+        );
+        reports.push(report);
+      }
+
+      emitAdminAudit(req, {
+        action: 'BOT_HEALTH_CHECK_ALL',
+        targetType: 'bot_health',
+        summary: `Ran technical health check across ${reports.length} bots`,
+      });
+
+      res.json({ ok: true, reports });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Bulk health check failed',
+      });
+    }
+  });
+
+  // Admin Security Center Telemetry (Events, Active Sessions, Audit Logs)
+  app.get('/api/admin/security', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const [fsEvents, fsSessions, fsAudits] = await Promise.all([
+        fetchSecurityEventsFromFirestore(req.headers.authorization),
+        fetchUserSessionsFromFirestore(req.headers.authorization),
+        fetchAdminAuditLogsFromFirestore(req.headers.authorization),
+      ]);
+
+      const mergedEventsMap = new Map<string, SecurityEventRecord>();
+      for (const e of fsEvents) mergedEventsMap.set(e.id, e);
+      for (const e of runtimeVault.getSecurityEvents()) mergedEventsMap.set(e.id, e);
+
+      const mergedSessionsMap = new Map(fsSessions.map((s) => [s.id, s]));
+      for (const s of runtimeVault.getAllSessions()) {
+        const prev = mergedSessionsMap.get(s.id);
+        mergedSessionsMap.set(s.id, {
+          ...prev,
+          ...s,
+          isRevoked: Boolean(prev?.isRevoked || s.isRevoked),
+        });
+      }
+
+      const mergedAuditsMap = new Map<string, AdminAuditLogRecord>();
+      for (const a of fsAudits) mergedAuditsMap.set(a.id, a);
+      for (const a of runtimeVault.getAdminAuditLogs()) mergedAuditsMap.set(a.id, a);
+
+      res.json({
+        ok: true,
+        securityEvents: Array.from(mergedEventsMap.values()).sort((a, b) =>
+          b.createdAtIso.localeCompare(a.createdAtIso)
+        ),
+        sessions: Array.from(mergedSessionsMap.values()).sort((a, b) =>
+          b.lastSeenAt.localeCompare(a.lastSeenAt)
+        ),
+        auditLogs: Array.from(mergedAuditsMap.values()).sort((a, b) =>
+          b.createdAtIso.localeCompare(a.createdAtIso)
+        ),
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to fetch security center data',
+      });
+    }
+  });
+
+  // Admin Terminate / Revoke User Session Immediately
+  app.post('/api/admin/sessions/:sessionId/revoke', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const sessionId = String(req.params.sessionId || '').trim();
+      const { targetUid } = (req.body || {}) as { targetUid?: string };
+      if (!sessionId) {
+        res.status(400).json({ ok: false, error: 'Invalid session ID.' });
+        return;
+      }
+
+      const revokedBy = req.user!.email || req.user!.uid;
+      const sess = runtimeVault.revokeSession(sessionId, revokedBy);
+      const resolvedUid = targetUid || sess?.uid;
+      if (resolvedUid) {
+        runtimeVault.revokeAllUserSessions(resolvedUid, revokedBy);
+      }
+      sessionCheckCache.set(sessionId, { revoked: true, checkedAtMs: Date.now() });
+
+      await revokeUserSessionInFirestore(sessionId, revokedBy, resolvedUid, req.headers.authorization);
+
+      emitSecurityEvent(
+        {
+          type: 'session_revoked',
+          severity: 'warning',
+          uid: resolvedUid || '',
+          email: sess?.email || '',
+          route: `/api/admin/sessions/${sessionId}/revoke`,
+          message: `Session ${sessionId} terminated by Administrator (${revokedBy})`,
+        },
+        req.headers.authorization
+      );
+
+      emitAdminAudit(req, {
+        action: 'SESSION_REVOKED',
+        targetType: 'security',
+        targetId: sessionId,
+        summary: `Terminated session ${sessionId} (${sess?.email || resolvedUid || 'user'})`,
+      });
+
+      res.json({ ok: true });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to revoke session',
+      });
+    }
+  });
+
+  // Admin Maintenance Mode Save & Publish (persists in Firestore + Vault)
+  app.post('/api/admin/maintenance', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+    try {
+      const body = (req.body || {}) as Partial<MaintenanceConfigRecord>;
+      const nextConfig: MaintenanceConfigRecord = {
+        ...DEFAULT_MAINTENANCE_CONFIG,
+        ...body,
+        id: 'maintenance',
+        enabled: Boolean(body.enabled),
+        updatedBy: req.user!.email || req.user!.uid,
+        updatedAtIso: new Date().toISOString(),
+      };
+
+      const saved = await saveMaintenanceConfigToFirestore(nextConfig, req.headers.authorization);
+      if (!saved) {
+        res.status(500).json({ ok: false, error: 'Failed to save maintenance configuration to database.' });
+        return;
+      }
+
+      runtimeVault.setMaintenanceConfig(nextConfig);
+      lastMaintenanceFetchMs = Date.now();
+
+      emitAdminAudit(req, {
+        action: nextConfig.enabled ? 'MAINTENANCE_ENABLED' : 'MAINTENANCE_DISABLED',
+        targetType: 'maintenance',
+        targetId: 'maintenance',
+        summary: `Published Maintenance Mode: ${nextConfig.enabled ? 'ON' : 'OFF'} — "${nextConfig.mainCaption}"`,
+      });
+
+      res.json({ ok: true, maintenance: nextConfig });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to save maintenance settings',
+      });
+    }
+  });
+
+  // Admin Audit Log Endpoint for Client-Direct Firestore Admin Actions
+  app.post('/api/admin/audit', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+    const { action, targetType, targetId, summary } = (req.body || {}) as {
+      action?: string;
+      targetType?: AdminAuditLogRecord['targetType'];
+      targetId?: string;
+      summary?: string;
+    };
+    if (!action || !summary) {
+      res.status(400).json({ ok: false, error: 'Action and summary are required.' });
+      return;
+    }
+    emitAdminAudit(req, {
+      action,
+      targetType: targetType || 'system',
+      targetId,
+      summary,
+    });
+    res.json({ ok: true });
+  });
+
+  // ========================
+  // PUBLIC BOT WEBHOOKS (Signature / Secret Authenticated)
   // ========================
 
   app.post('/api/webhooks/telegram/:botId', async (req, res) => {
-    const botId = String(req.params.botId);
+    const botId = String(req.params.botId || '').trim();
     const entry = await resolveBotEntry(botId);
 
     if (!entry || entry.bot.platform !== 'telegram' || entry.bot.status !== 'connected') {
       res.sendStatus(200);
+      return;
+    }
+
+    // Verify X-Telegram-Bot-Api-Secret-Token if registered with Telegram setWebhook
+    const secretHeader = req.headers['x-telegram-bot-api-secret-token'] as string | undefined;
+    if (entry.bot.syncMode === 'webhook' && !verifyTelegramSecretToken(botId, secretHeader)) {
+      res.status(403).json({ ok: false, error: 'Invalid Telegram webhook secret token.' });
       return;
     }
 
@@ -1273,28 +2957,40 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
   });
 
   app.post('/api/webhooks/viber/:botId', async (req, res) => {
-    const botId = String(req.params.botId);
+    const botId = String(req.params.botId || '').trim();
     const entry = await resolveBotEntry(botId);
     const body = (req.body || {}) as Record<string, unknown>;
 
-    // Viber sends a 'webhook' event during set_webhook verification
+    // Viber sends a 'webhook' verification ping during set_webhook
     if (body.event === 'webhook') {
+      const sig =
+        (req.headers['x-viber-content-signature'] as string | undefined) ||
+        (typeof req.query.sig === 'string' ? req.query.sig : undefined);
+      if (sig && entry?.plainToken) {
+        const rawBody =
+          (req as express.Request & { rawBody?: string }).rawBody || JSON.stringify(body);
+        if (!verifyViberSignature(rawBody, sig, entry.plainToken)) {
+          res.status(403).json({ error: 'Invalid Viber signature' });
+          return;
+        }
+      }
       res.status(200).json({ status: 0, status_message: 'ok' });
       return;
     }
 
-    if (entry && entry.plainToken) {
-      const sig = req.headers['x-viber-content-signature'] as string | undefined;
-      const rawBody =
-        (req as express.Request & { rawBody?: string }).rawBody || JSON.stringify(body);
-      if (sig && !verifyViberSignature(rawBody, sig, entry.plainToken)) {
-        res.status(403).json({ error: 'Invalid Viber signature' });
-        return;
-      }
-    }
-
     if (!entry || entry.bot.platform !== 'viber' || entry.bot.status !== 'connected') {
       res.status(200).json({ status: 0, status_message: 'ok' });
+      return;
+    }
+
+    // Mandatory HMAC-SHA256 verification on all real Viber webhook events
+    const sig =
+      (req.headers['x-viber-content-signature'] as string | undefined) ||
+      (typeof req.query.sig === 'string' ? req.query.sig : undefined);
+    const rawBody =
+      (req as express.Request & { rawBody?: string }).rawBody || JSON.stringify(body);
+    if (!sig || !verifyViberSignature(rawBody, sig, entry.plainToken)) {
+      res.status(403).json({ error: 'Missing or invalid Viber webhook signature' });
       return;
     }
 
@@ -1327,7 +3023,19 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
             mediaUrl = String(message.media || '');
             fileName = 'video.mp4';
             if (!text) text = '[Video]';
+          } else if (vType === 'sticker') {
+            text = `[Sticker ${String(message.sticker_id || '')}]`.trim();
+          } else if (vType === 'location') {
+            const loc = (message.location || {}) as Record<string, unknown>;
+            text = `[Location: ${loc.lat ?? ''}, ${loc.lon ?? ''}]`;
+          } else if (vType === 'contact') {
+            const c = (message.contact || {}) as Record<string, unknown>;
+            text = `[Contact: ${c.name || ''} ${c.phone_number || ''}]`.trim();
+          } else if (vType === 'url') {
+            text = text || String(message.media || '[Link]');
           }
+
+          if (!text) text = `[Viber ${vType}]`;
 
           await processIncomingMessagePipeline({
             bot: entry.bot,
@@ -1371,6 +3079,769 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
     } else {
       res.status(200).json({ status: 0, status_message: 'ok' });
       void handleViberBody();
+    }
+  });
+
+  // ========================
+  // FACEBOOK / META GRAPH API OAUTH, PAGES & MESSENGER PLATFORM WEBHOOKS
+  // ========================
+
+  async function buildFacebookStatusForOwner(
+    uid: string,
+    baseUrl: string,
+    authHeader?: string
+  ): Promise<FacebookConnectionStatus> {
+    const metaCfg = getMetaAppConfig();
+    const account = runtimeVault.getFacebookAccount(uid);
+    const [fsBots, vaultBots] = await Promise.all([
+      authHeader ? fetchUserBotsFromFirestore(uid, authHeader) : Promise.resolve([]),
+      Promise.resolve(runtimeVault.getBotsByOwner(uid)),
+    ]);
+
+    const mergedFbBots = new Map<string, BotRecord>();
+    for (const b of fsBots) {
+      if (b.platform === 'facebook') mergedFbBots.set(b.botPlatformId || b.id, b);
+    }
+    for (const v of vaultBots) {
+      if (v.bot.platform === 'facebook') mergedFbBots.set(v.bot.botPlatformId || v.bot.id, v.bot);
+    }
+
+    const pagesMap = new Map<string, FacebookPageCandidate>();
+    if (account) {
+      for (const p of account.pages) {
+        const linkedBot = mergedFbBots.get(p.pageId);
+        pagesMap.set(p.pageId, {
+          pageId: p.pageId,
+          name: p.name,
+          category: p.category || '',
+          avatarUrl: p.avatarUrl || '',
+          tasks: p.tasks || [],
+          hasMessagingPermission: p.hasMessagingPermission,
+          isConnected: Boolean(linkedBot && linkedBot.status === 'connected'),
+          botId: linkedBot?.id,
+          botStatus: linkedBot?.status,
+          webhookSubscribed: linkedBot?.webhookSubscribed ?? linkedBot?.webhookStatus === 'active',
+          lastError: linkedBot?.lastError || '',
+        });
+      }
+    }
+
+    // Include any connected/previously synced Facebook Page bots not in current cached list
+    for (const [pageKey, bot] of mergedFbBots.entries()) {
+      const pid = bot.botPlatformId || pageKey;
+      if (!pagesMap.has(pid)) {
+        pagesMap.set(pid, {
+          pageId: pid,
+          name: bot.name,
+          category: bot.pageCategory || '',
+          avatarUrl: bot.avatarUrl || '',
+          tasks: [],
+          hasMessagingPermission: true,
+          isConnected: bot.status === 'connected',
+          botId: bot.id,
+          botStatus: bot.status,
+          webhookSubscribed: bot.webhookSubscribed ?? bot.webhookStatus === 'active',
+          lastError: bot.lastError || '',
+        });
+      }
+    }
+
+    return {
+      metaConfigured: metaCfg.configured,
+      missingEnvVars: metaCfg.missingEnvVars,
+      graphVersion: metaCfg.graphVersion,
+      webhookUrl: `${baseUrl}/api/webhooks/facebook`,
+      verifyToken: metaCfg.verifyToken,
+      oauthRedirectUri: `${baseUrl}/api/facebook/oauth/callback`,
+      accountConnected: Boolean(account),
+      account: account
+        ? {
+            fbUserId: account.fbUserId,
+            name: account.name,
+            avatarUrl: account.avatarUrl || '',
+            connectedAt: account.connectedAt,
+            lastSyncedAt: account.lastSyncedAt,
+            grantedScopes: account.grantedScopes,
+            missingScopes: account.missingScopes,
+          }
+        : null,
+      pages: Array.from(pagesMap.values()),
+      requiredScopes: [...REQUIRED_META_SCOPES],
+    };
+  }
+
+  app.get('/api/facebook/status', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    try {
+      const baseUrl = resolvePublicBaseUrl(req);
+      const status = await buildFacebookStatusForOwner(
+        req.user!.uid,
+        baseUrl,
+        req.headers.authorization
+      );
+      res.json({ ok: true, status });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to load Facebook integration status.',
+      });
+    }
+  });
+
+  app.get('/api/facebook/oauth/url', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    const metaCfg = getMetaAppConfig();
+    if (!metaCfg.configured) {
+      res.status(400).json({
+        ok: false,
+        code: 'META_NOT_CONFIGURED',
+        missingEnvVars: metaCfg.missingEnvVars,
+        error: `Meta App credentials (${metaCfg.missingEnvVars.join(', ')}) are not configured on the server yet.`,
+      });
+      return;
+    }
+    const baseUrl = resolvePublicBaseUrl(req);
+    const redirectUri = `${baseUrl}/api/facebook/oauth/callback`;
+    const state = signFacebookOAuthState({
+      uid: req.user!.uid,
+      origin: baseUrl,
+      nonce: crypto.randomBytes(12).toString('hex'),
+      exp: Date.now() + 10 * 60_000,
+    });
+    const built = buildFacebookOAuthUrl({ redirectUri, state });
+    if (!built.ok) {
+      res.status(400).json({ ok: false, error: built.error });
+      return;
+    }
+    res.json({ ok: true, url: built.url, redirectUri });
+  });
+
+  const renderFacebookOAuthPopupHtml = (payload: {
+    ok: boolean;
+    error?: string;
+    fbUserName?: string;
+    pageCount?: number;
+  }) => {
+    const safeJson = JSON.stringify({ type: 'FB_OAUTH_RESULT', ...payload }).replace(/</g, '\\u003c');
+    const title = payload.ok ? 'Facebook Account Connected' : 'Facebook Authorization Issue';
+    const detail = payload.ok
+      ? `Authorized ${payload.fbUserName || 'Facebook'} (${payload.pageCount ?? 0} Pages found). Returning to FOREVER BOT...`
+      : payload.error || 'Facebook authorization did not complete.';
+    return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${title}</title>
+<style>
+  body { background:#0B0608; color:#FAF7F2; font-family:system-ui,-apple-system,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; padding:24px; }
+  .card { max-width:420px; width:100%; border:1px solid rgba(212,175,55,.35); background:#140A0D; border-radius:16px; padding:24px; text-align:center; }
+  h1 { font-size:18px; color:#FDE68A; margin:0 0 8px; }
+  p { font-size:13px; color:#C7B7B2; line-height:1.5; margin:0 0 18px; word-break:break-word; }
+  button { background:linear-gradient(90deg,#991B1B,#D97706); color:#fff; border:none; border-radius:10px; padding:10px 18px; font-size:13px; font-weight:600; cursor:pointer; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>${title}</h1>
+    <p>${detail.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>
+    <button type="button" onclick="window.close()">Close Window</button>
+  </div>
+  <script>
+    (function() {
+      var data = ${safeJson};
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(data, '*');
+        }
+      } catch (e) {}
+      if (data.ok) {
+        setTimeout(function() { try { window.close(); } catch (e) {} }, 900);
+      }
+    })();
+  </script>
+</body>
+</html>`;
+  };
+
+  app.get(['/api/facebook/oauth/callback', '/api/facebook/oauth/callback/'], async (req, res) => {
+    try {
+      const oauthError = String(req.query.error_description || req.query.error || '').trim();
+      if (oauthError) {
+        res.status(200).send(renderFacebookOAuthPopupHtml({ ok: false, error: oauthError }));
+        return;
+      }
+
+      const code = String(req.query.code || '').trim();
+      const stateRaw = String(req.query.state || '').trim();
+      const state = verifyFacebookOAuthState(stateRaw);
+      if (!state) {
+        res.status(400).send(
+          renderFacebookOAuthPopupHtml({
+            ok: false,
+            error: 'Invalid or expired OAuth state parameter. Please click Connect with Facebook again.',
+          })
+        );
+        return;
+      }
+      if (!code) {
+        res.status(400).send(
+          renderFacebookOAuthPopupHtml({
+            ok: false,
+            error: 'Missing authorization code returned by Facebook.',
+          })
+        );
+        return;
+      }
+
+      const redirectUri = `${state.origin.replace(/\/+$/, '')}/api/facebook/oauth/callback`;
+      const tokenRes = await exchangeFacebookCodeForLongLivedToken({ code, redirectUri });
+      if (!tokenRes.ok) {
+        res.status(400).send(renderFacebookOAuthPopupHtml({ ok: false, error: tokenRes.error }));
+        return;
+      }
+
+      const profileRes = await fetchFacebookUserAndPages(tokenRes.accessToken);
+      if (!profileRes.ok || !profileRes.fbUserId) {
+        res.status(400).send(
+          renderFacebookOAuthPopupHtml({
+            ok: false,
+            error: profileRes.error || 'Failed to read authorized Facebook Pages.',
+          })
+        );
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const rawPages = profileRes.pages || [];
+      runtimeVault.setFacebookAccount(state.uid, {
+        ownerUid: state.uid,
+        fbUserId: profileRes.fbUserId,
+        name: profileRes.name || 'Facebook Account',
+        avatarUrl: profileRes.avatarUrl || '',
+        encryptedUserToken: encryptToken(tokenRes.accessToken),
+        connectedAt: runtimeVault.getFacebookAccount(state.uid)?.connectedAt || nowIso,
+        lastSyncedAt: nowIso,
+        grantedScopes: profileRes.grantedScopes || [],
+        missingScopes: profileRes.missingScopes || [],
+        pages: rawPages.map((p) => ({
+          pageId: p.id,
+          name: p.name,
+          category: p.category || '',
+          avatarUrl: p.pictureUrl || '',
+          encryptedPageToken: encryptToken(p.accessToken),
+          tasks: p.tasks || [],
+          hasMessagingPermission:
+            (profileRes.grantedScopes || []).includes('pages_messaging') &&
+            (p.tasks.length === 0 || p.tasks.includes('MESSAGING') || p.tasks.includes('MANAGE')),
+        })),
+      });
+
+      // Automatically sync refreshed Page tokens onto already-connected Page bots
+      const pageById = new Map(rawPages.map((p) => [p.id, p]));
+      for (const entry of runtimeVault.getBotsByOwner(state.uid)) {
+        if (entry.bot.platform !== 'facebook') continue;
+        const pid = entry.bot.botPlatformId || '';
+        const fresh = pageById.get(pid);
+        if (fresh) {
+          entry.bot.name = fresh.name;
+          entry.bot.avatarUrl = fresh.pictureUrl || entry.bot.avatarUrl || '';
+          entry.bot.pageCategory = fresh.category || entry.bot.pageCategory || '';
+          entry.bot.encryptedToken = encryptToken(fresh.accessToken);
+          entry.bot.tokenMasked = maskToken(fresh.accessToken);
+          entry.bot.grantedScopes = profileRes.grantedScopes || [];
+          entry.bot.lastSyncAt = nowIso;
+          entry.bot.lastError = '';
+          runtimeVault.setBot(entry.bot, fresh.accessToken);
+        } else if (entry.bot.status === 'connected') {
+          entry.bot.status = 'error';
+          entry.bot.healthStatus = 'permission_error';
+          entry.bot.lastError = 'Page permission was removed in Meta OAuth consent.';
+          runtimeVault.setBot(entry.bot, entry.plainToken);
+        }
+      }
+
+      res.status(200).send(
+        renderFacebookOAuthPopupHtml({
+          ok: true,
+          fbUserName: profileRes.name,
+          pageCount: rawPages.length,
+        })
+      );
+    } catch (error) {
+      res.status(500).send(
+        renderFacebookOAuthPopupHtml({
+          ok: false,
+          error: error instanceof Error ? error.message : 'Unexpected OAuth callback error.',
+        })
+      );
+    }
+  });
+
+  app.post('/api/facebook/pages/sync', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    try {
+      const account = runtimeVault.getFacebookAccount(req.user!.uid);
+      if (!account?.encryptedUserToken) {
+        res.status(400).json({
+          ok: false,
+          error: 'No authorized Facebook account linked. Click Connect with Facebook first.',
+        });
+        return;
+      }
+
+      const userToken = decryptToken(account.encryptedUserToken);
+      const profileRes = await fetchFacebookUserAndPages(userToken);
+      if (!profileRes.ok) {
+        res.status(400).json({ ok: false, error: profileRes.error });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const rawPages = profileRes.pages || [];
+      runtimeVault.setFacebookAccount(req.user!.uid, {
+        ...account,
+        name: profileRes.name || account.name,
+        avatarUrl: profileRes.avatarUrl || account.avatarUrl,
+        lastSyncedAt: nowIso,
+        grantedScopes: profileRes.grantedScopes || [],
+        missingScopes: profileRes.missingScopes || [],
+        pages: rawPages.map((p) => ({
+          pageId: p.id,
+          name: p.name,
+          category: p.category || '',
+          avatarUrl: p.pictureUrl || '',
+          encryptedPageToken: encryptToken(p.accessToken),
+          tasks: p.tasks || [],
+          hasMessagingPermission:
+            (profileRes.grantedScopes || []).includes('pages_messaging') &&
+            (p.tasks.length === 0 || p.tasks.includes('MESSAGING') || p.tasks.includes('MANAGE')),
+        })),
+      });
+
+      const pageById = new Map(rawPages.map((p) => [p.id, p]));
+      const updatedBots: BotRecord[] = [];
+      for (const entry of runtimeVault.getBotsByOwner(req.user!.uid)) {
+        if (entry.bot.platform !== 'facebook') continue;
+        const fresh = pageById.get(entry.bot.botPlatformId || '');
+        if (fresh) {
+          entry.bot.name = fresh.name;
+          entry.bot.avatarUrl = fresh.pictureUrl || entry.bot.avatarUrl || '';
+          entry.bot.pageCategory = fresh.category || entry.bot.pageCategory || '';
+          entry.bot.encryptedToken = encryptToken(fresh.accessToken);
+          entry.bot.tokenMasked = maskToken(fresh.accessToken);
+          entry.bot.grantedScopes = profileRes.grantedScopes || [];
+          entry.bot.lastSyncAt = nowIso;
+          entry.bot.lastError = '';
+          runtimeVault.setBot(entry.bot, fresh.accessToken);
+          updatedBots.push(entry.bot);
+        } else if (entry.bot.status === 'connected') {
+          entry.bot.status = 'error';
+          entry.bot.healthStatus = 'permission_error';
+          entry.bot.lastError = 'Page permission removed in Facebook account settings.';
+          runtimeVault.setBot(entry.bot, entry.plainToken);
+          updatedBots.push(entry.bot);
+        }
+      }
+
+      const status = await buildFacebookStatusForOwner(
+        req.user!.uid,
+        resolvePublicBaseUrl(req),
+        req.headers.authorization
+      );
+      res.json({ ok: true, status, updatedBots });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to sync Facebook Pages.',
+      });
+    }
+  });
+
+  app.post('/api/facebook/pages/connect', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    try {
+      const { pageId } = (req.body || {}) as { pageId?: string };
+      const cleanPageId = String(pageId || '').trim();
+      if (!/^\d{5,64}$/.test(cleanPageId)) {
+        res.status(400).json({ ok: false, error: 'Valid numeric Facebook Page ID is required.' });
+        return;
+      }
+
+      const account = runtimeVault.getFacebookAccount(req.user!.uid);
+      const vaultPage = account?.pages.find((p) => p.pageId === cleanPageId);
+      if (!vaultPage) {
+        res.status(404).json({
+          ok: false,
+          error: 'Selected Page not found in authorized Facebook account. Please sync or re-authorize.',
+        });
+        return;
+      }
+
+      const botId = `fb_${req.user!.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)}_${cleanPageId}`;
+      const isAdminCaller = await isCallerAdmin(req.user!, req.headers.authorization);
+
+      const [fsBots, vaultBots] = await Promise.all([
+        fetchUserBotsFromFirestore(req.user!.uid, req.headers.authorization),
+        Promise.resolve(runtimeVault.getBotsByOwner(req.user!.uid)),
+      ]);
+      const mergedBotsMap = new Map<string, BotRecord>();
+      for (const b of fsBots) mergedBotsMap.set(b.id, b);
+      for (const v of vaultBots) mergedBotsMap.set(v.bot.id, v.bot);
+
+      const existingBot = mergedBotsMap.get(botId);
+
+      if (!isAdminCaller && !existingBot) {
+        const sub = await checkOwnerSubscription(
+          req.user!.uid,
+          req.user!.email,
+          req.headers.authorization
+        );
+        const fbCount = Array.from(mergedBotsMap.values()).filter(
+          (b) => b.platform === 'facebook'
+        ).length;
+        if (fbCount >= sub.maxFacebookPages) {
+          res.status(403).json({
+            ok: false,
+            error: `သင့် Plan (${sub.planName}) တွင် Facebook Page အများဆုံး ${sub.maxFacebookPages} ခုသာ ချိတ်ဆက်ခွင့်ပြုထားပါသည်။`,
+          });
+          return;
+        }
+      }
+
+      const plainPageToken = decryptToken(vaultPage.encryptedPageToken);
+      const subRes = await subscribeFacebookPageWebhook(cleanPageId, plainPageToken);
+      const nowIso = new Date().toISOString();
+      const baseUrl = resolvePublicBaseUrl(req);
+      const targetWebhookUrl = `${baseUrl}/api/webhooks/facebook`;
+
+      const botRecord: BotRecord = {
+        id: botId,
+        ownerUid: req.user!.uid,
+        name: vaultPage.name,
+        platform: 'facebook',
+        status: 'connected',
+        encryptedToken: vaultPage.encryptedPageToken,
+        tokenMasked: maskToken(plainPageToken),
+        botUsername: vaultPage.category || 'Facebook Page',
+        botPlatformId: cleanPageId,
+        avatarUrl: vaultPage.avatarUrl || '',
+        pageCategory: vaultPage.category || '',
+        oauthConnectedAt: account?.connectedAt || nowIso,
+        grantedScopes: account?.grantedScopes || [],
+        webhookUrl: targetWebhookUrl,
+        webhookStatus: subRes.ok ? 'active' : 'error',
+        webhookSubscribed: subRes.ok,
+        syncMode: 'webhook',
+        lastSyncAt: nowIso,
+        lastError: subRes.ok ? '' : subRes.error || 'Failed to subscribe Messenger webhook',
+        healthStatus: subRes.ok ? 'connected' : 'webhook_error',
+        lastCheckedAt: nowIso,
+        healthErrorDetails: subRes.ok
+          ? 'Facebook Page connected and subscribed to Messenger webhooks.'
+          : subRes.error || 'Webhook subscription pending Meta App verification.',
+        permissions: existingBot?.permissions || {
+          allowBroadcast: true,
+          allowFlows: false,
+          allowMedia: true,
+          autoCreateCustomer: true,
+        },
+      };
+
+      runtimeVault.setBot(botRecord, plainPageToken);
+
+      res.json({
+        ok: true,
+        bot: botRecord,
+        webhookSubscribed: subRes.ok,
+        warning: subRes.ok ? undefined : subRes.error,
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to connect Facebook Page.',
+      });
+    }
+  });
+
+  app.post('/api/facebook/pages/:botId/disconnect', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    try {
+      const botId = String(req.params.botId || '').trim();
+      const ownership = await assertStrictBotOwner(botId, req);
+      if (!ownership.allowed) {
+        res.status(403).json({ ok: false, error: 'Forbidden: You do not own this Page connection.' });
+        return;
+      }
+      const entry = ownership.entry;
+      if (!entry || entry.bot.platform !== 'facebook') {
+        res.status(404).json({ ok: false, error: 'Facebook Page bot not found in vault.' });
+        return;
+      }
+
+      if (entry.bot.botPlatformId && entry.plainToken) {
+        await unsubscribeFacebookPageWebhook(entry.bot.botPlatformId, entry.plainToken);
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedBot: BotRecord = {
+        ...entry.bot,
+        status: 'disconnected',
+        webhookStatus: 'unset',
+        webhookSubscribed: false,
+        healthStatus: 'disconnected',
+        lastCheckedAt: nowIso,
+        healthErrorDetails: 'Facebook Page disconnected by owner.',
+        lastError: '',
+      };
+      runtimeVault.setBot(updatedBot, entry.plainToken);
+      res.json({ ok: true, bot: updatedBot });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to disconnect Facebook Page.',
+      });
+    }
+  });
+
+  app.post('/api/facebook/pages/:botId/reconnect', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    try {
+      const botId = String(req.params.botId || '').trim();
+      const ownership = await assertStrictBotOwner(botId, req);
+      if (!ownership.allowed) {
+        res.status(403).json({ ok: false, error: 'Forbidden: You do not own this Page connection.' });
+        return;
+      }
+      const entry = ownership.entry;
+      if (!entry || entry.bot.platform !== 'facebook') {
+        res.status(404).json({ ok: false, error: 'Facebook Page bot not found in vault.' });
+        return;
+      }
+
+      // Use refreshed Page token from linked Facebook account if available
+      const account = runtimeVault.getFacebookAccount(req.user!.uid);
+      const freshPage = account?.pages.find((p) => p.pageId === entry.bot.botPlatformId);
+      const plainToken = freshPage
+        ? decryptToken(freshPage.encryptedPageToken)
+        : entry.plainToken;
+      const encryptedTok = freshPage ? freshPage.encryptedPageToken : encryptToken(plainToken);
+
+      const pageId = entry.bot.botPlatformId || '';
+      const subRes = await subscribeFacebookPageWebhook(pageId, plainToken);
+      const nowIso = new Date().toISOString();
+      const baseUrl = resolvePublicBaseUrl(req);
+
+      const updatedBot: BotRecord = {
+        ...entry.bot,
+        name: freshPage?.name || entry.bot.name,
+        avatarUrl: freshPage?.avatarUrl || entry.bot.avatarUrl || '',
+        encryptedToken: encryptedTok,
+        tokenMasked: maskToken(plainToken),
+        status: 'connected',
+        webhookUrl: `${baseUrl}/api/webhooks/facebook`,
+        webhookStatus: subRes.ok ? 'active' : 'error',
+        webhookSubscribed: subRes.ok,
+        healthStatus: subRes.ok ? 'connected' : 'webhook_error',
+        lastSyncAt: nowIso,
+        lastCheckedAt: nowIso,
+        lastError: subRes.ok ? '' : subRes.error || '',
+        healthErrorDetails: subRes.ok
+          ? 'Facebook Page reconnected and Messenger webhook active.'
+          : subRes.error || 'Webhook subscription failed.',
+      };
+      runtimeVault.setBot(updatedBot, plainToken);
+      res.json({ ok: true, bot: updatedBot, webhookSubscribed: subRes.ok, warning: subRes.error });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to reconnect Facebook Page.',
+      });
+    }
+  });
+
+  app.post('/api/facebook/disconnect-account', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    runtimeVault.deleteFacebookAccount(req.user!.uid);
+    res.json({ ok: true });
+  });
+
+  // Meta Messenger Platform Webhook Verification (GET) & Real Event Ingestion (POST)
+  app.get(['/api/webhooks/facebook', '/api/webhooks/facebook/'], (req, res) => {
+    const mode = String(req.query['hub.mode'] || '');
+    const token = String(req.query['hub.verify_token'] || '');
+    const challenge = String(req.query['hub.challenge'] || '');
+    const expected = getMetaAppConfig().verifyToken;
+
+    if (mode === 'subscribe' && token) {
+      try {
+        const a = Buffer.from(expected, 'utf8');
+        const b = Buffer.from(token, 'utf8');
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+          res.status(200).send(challenge);
+          return;
+        }
+      } catch {
+        // fall through to 403
+      }
+    }
+    res.status(403).json({ ok: false, error: 'Meta webhook verify_token mismatch.' });
+  });
+
+  app.post(['/api/webhooks/facebook', '/api/webhooks/facebook/'], async (req, res) => {
+    const metaCfg = getMetaAppConfig();
+    const rawBody =
+      (req as express.Request & { rawBody?: string }).rawBody || JSON.stringify(req.body || {});
+    const sigHeader = req.headers['x-hub-signature-256'] as string | undefined;
+
+    if (!metaCfg.appSecret) {
+      res.status(503).json({
+        ok: false,
+        error: 'Meta Webhook disabled: META_APP_SECRET is not configured on the server.',
+      });
+      return;
+    }
+
+    if (!verifyMetaWebhookSignature(rawBody, sigHeader, metaCfg.appSecret)) {
+      emitSecurityEvent({
+        type: 'unauthorized_access',
+        severity: 'warning',
+        ipAddress: getClientIp(req),
+        route: '/api/webhooks/facebook',
+        message: 'Rejected Facebook webhook request with invalid X-Hub-Signature-256',
+      });
+      res.status(403).json({ ok: false, error: 'Invalid X-Hub-Signature-256.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      object?: string;
+      entry?: Array<{
+        id?: string;
+        time?: number;
+        messaging?: Array<{
+          sender?: { id?: string };
+          recipient?: { id?: string };
+          timestamp?: number;
+          message?: {
+            mid?: string;
+            text?: string;
+            is_echo?: boolean;
+            attachments?: Array<{
+              type?: string;
+              payload?: { url?: string; title?: string; sticker_id?: number };
+            }>;
+            sticker_id?: number;
+          };
+          postback?: {
+            mid?: string;
+            title?: string;
+            payload?: string;
+          };
+          optin?: {
+            ref?: string;
+            user_ref?: string;
+          };
+        }>;
+      }>;
+    };
+
+    const handleFacebookPayload = async () => {
+      if (body.object !== 'page' || !Array.isArray(body.entry)) return;
+
+      for (const pageEntry of body.entry) {
+        const pageId = String(pageEntry.id || '').trim();
+        if (!pageId || !Array.isArray(pageEntry.messaging)) continue;
+
+        const matchingBots = runtimeVault
+          .getAllBots()
+          .filter(
+            (b) =>
+              b.bot.platform === 'facebook' &&
+              b.bot.botPlatformId === pageId &&
+              b.bot.status === 'connected'
+          );
+
+        if (matchingBots.length === 0) continue;
+
+        for (const event of pageEntry.messaging) {
+          if (event.message?.is_echo) continue;
+          const psid = String(event.sender?.id || '').trim();
+          if (!psid || psid === pageId) continue;
+
+          let messageType: MessageType = 'text';
+          let text = '';
+          let mediaUrl = '';
+          let fileName = '';
+          let platformMessageId = '';
+
+          if (event.message) {
+            platformMessageId = String(event.message.mid || `fb_${Date.now()}`);
+            text = String(event.message.text || '');
+            const firstAtt = event.message.attachments?.[0];
+            if (firstAtt) {
+              const attType = String(firstAtt.type || '');
+              const url = String(firstAtt.payload?.url || '');
+              if (attType === 'image') {
+                messageType = 'image';
+                mediaUrl = url;
+                if (!text) text = '[Photo]';
+              } else if (attType === 'audio') {
+                messageType = 'audio';
+                mediaUrl = url;
+                fileName = 'voice-message.mp4';
+                if (!text) text = '[Audio Message]';
+              } else if (attType === 'video' || attType === 'file') {
+                messageType = 'file';
+                mediaUrl = url;
+                fileName = attType === 'video' ? 'video.mp4' : 'attachment';
+                if (!text) text = attType === 'video' ? '[Video]' : '[File Attachment]';
+              } else if (attType === 'fallback') {
+                text = text || String(firstAtt.payload?.title || '[Shared Link]');
+              }
+            } else if (event.message.sticker_id) {
+              text = `[Sticker ${event.message.sticker_id}]`;
+            }
+            if (!text) text = '[Facebook Messenger Message]';
+          } else if (event.postback) {
+            platformMessageId = String(event.postback.mid || `fb_pb_${event.timestamp || Date.now()}`);
+            text = String(event.postback.title || event.postback.payload || '[Button Postback]');
+          } else if (event.optin) {
+            platformMessageId = `fb_optin_${event.timestamp || Date.now()}`;
+            text = event.optin.ref ? `[Opt-in: ${event.optin.ref}]` : '[Customer Opted In]';
+          } else {
+            continue;
+          }
+
+          const timestampIso = new Date(
+            typeof event.timestamp === 'number' ? event.timestamp : Date.now()
+          ).toISOString();
+
+          for (const botEntry of matchingBots) {
+            const profile = await fetchFacebookPsidProfile(psid, botEntry.plainToken);
+            await processIncomingMessagePipeline({
+              bot: botEntry.bot,
+              plainToken: botEntry.plainToken,
+              platformUserId: psid,
+              platformName: profile.name,
+              avatarUrl: profile.avatarUrl,
+              platformMessageId,
+              messageType,
+              text,
+              mediaUrl,
+              fileName,
+              timestampIso,
+            });
+          }
+        }
+      }
+    };
+
+    if (IS_SERVERLESS) {
+      try {
+        await handleFacebookPayload();
+      } catch (err) {
+        console.error('Facebook webhook error:', err);
+      }
+      res.status(200).send('EVENT_RECEIVED');
+    } else {
+      res.status(200).send('EVENT_RECEIVED');
+      void handleFacebookPayload().catch((err) => {
+        console.error('Facebook webhook background error:', err);
+      });
     }
   });
 

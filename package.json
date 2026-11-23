@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "NODE_ENV=production node server.ts",
-    "build:api": "esbuild src/server/vercelEntry.ts --bundle --platform=node --format=cjs --packages=external --outfile=api/index.cjs --footer:js=\"if(module.exports&&module.exports.default){var d=module.exports.default;module.exports=d;module.exports.default=d;}\"",
+    "build:api": "esbuild src/server/vercelEntry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.js",
     "build": "vite build && npm run build:api",
+    "build:hosting": "vite build",
+    "deploy:hosting": "vite build && firebase deploy --only hosting --project gen-lang-client-0250089335",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"

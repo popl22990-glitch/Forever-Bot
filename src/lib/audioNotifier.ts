@@ -2,6 +2,7 @@ import type { Platform } from '../types';
 
 export type ViberTone = 'royal_chime' | 'crimson_bell' | 'crystal_ping';
 export type TelegramTone = 'gold_pulse' | 'velvet_chord' | 'sharp_alert';
+export type FacebookTone = 'messenger_pop' | 'royal_duo' | 'amber_chime';
 
 class AudioNotifier {
   private ctx: AudioContext | null = null;
@@ -73,7 +74,7 @@ class AudioNotifier {
   async playNotification(
     platform: Platform,
     volumePercent: number,
-    tone?: ViberTone | TelegramTone
+    tone?: ViberTone | TelegramTone | FacebookTone
   ): Promise<boolean> {
     if (volumePercent <= 0) return true;
     const ctx = this.getContext();
@@ -117,6 +118,20 @@ class AudioNotifier {
           this.scheduleNote(ctx, masterGain, 830.61, 0.11, 0.18, 'triangle', 0.95); // G#5
           this.scheduleNote(ctx, masterGain, 987.77, 0.22, 0.38, 'sine', 1.0); // B5
           this.scheduleNote(ctx, masterGain, 1318.51, 0.22, 0.38, 'triangle', 0.7); // E6 harmonic
+        }
+      } else if (platform === 'facebook') {
+        const selected = (tone as FacebookTone) || 'messenger_pop';
+        if (selected === 'royal_duo') {
+          this.scheduleNote(ctx, masterGain, 698.46, 0, 0.14, 'triangle', 0.95); // F5
+          this.scheduleNote(ctx, masterGain, 1046.5, 0.11, 0.28, 'sine', 1.0); // C6
+        } else if (selected === 'amber_chime') {
+          this.scheduleNote(ctx, masterGain, 783.99, 0, 0.12, 'sine', 0.95); // G5
+          this.scheduleNote(ctx, masterGain, 987.77, 0.09, 0.15, 'sine', 0.95); // B5
+          this.scheduleNote(ctx, masterGain, 1396.91, 0.19, 0.32, 'triangle', 0.95); // F6
+        } else {
+          // messenger_pop: crisp double Messenger-style ascending pop
+          this.scheduleNote(ctx, masterGain, 587.33, 0, 0.09, 'sine', 1.0); // D5
+          this.scheduleNote(ctx, masterGain, 1046.5, 0.075, 0.22, 'sine', 1.0); // C6
         }
       } else {
         const selected = (tone as TelegramTone) || 'gold_pulse';

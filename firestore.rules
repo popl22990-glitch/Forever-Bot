@@ -27,14 +27,16 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email == 'ultraspin168@gmail.com';
     }
 
-    function currentOwnerId() {
-      return isSignedIn() ? request.auth.uid : 'forever_bot_workspace';
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
-    function isWorkspaceOwner(data) {
-      return isBootstrappedAdmin()
-        || (isSignedIn() && data.ownerUid == request.auth.uid)
-        || data.ownerUid == 'forever_bot_workspace';
+    function isStrictOwner(data) {
+      return isSignedIn() && data.ownerUid == request.auth.uid;
+    }
+
+    function userEmailInviteId() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
     }
 
     // Validation Blueprints
@@ -49,27 +51,284 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'isLifetime', 'expiresAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL', 'role', 'planName', 'planStartDate',
+          'expiresAt', 'isLifetime', 'maxBots', 'maxViberBots', 'maxTelegramBots', 'maxFacebookPages',
+          'lastPaymentStatus', 'sessionRevokedAfter', 'note', 'lastLoginAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1024))
+        && data.role in ['super_admin', 'admin', 'user']
+        && (!('planName' in data) || (data.planName is string && data.planName.size() <= 80))
+        && (!('planStartDate' in data) || (data.planStartDate is string && data.planStartDate.size() <= 64))
+        && data.expiresAt is string && data.expiresAt.size() <= 64
+        && data.isLifetime is bool
+        && (!('maxBots' in data) || (data.maxBots is int && data.maxBots >= 1 && data.maxBots <= 150))
+        && (!('maxViberBots' in data) || (data.maxViberBots is int && data.maxViberBots >= 0 && data.maxViberBots <= 50))
+        && (!('maxTelegramBots' in data) || (data.maxTelegramBots is int && data.maxTelegramBots >= 0 && data.maxTelegramBots <= 50))
+        && (!('maxFacebookPages' in data) || (data.maxFacebookPages is int && data.maxFacebookPages >= 0 && data.maxFacebookPages <= 50))
+        && (!('lastPaymentStatus' in data) || (data.lastPaymentStatus in ['none', 'pending', 'approved', 'rejected']))
+        && (!('sessionRevokedAfter' in data) || (data.sessionRevokedAfter is string && data.sessionRevokedAfter.size() <= 64))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPreassignedUser(data) {
+      return data.keys().hasAll(['id', 'email', 'planName', 'durationDays', 'expiresAt', 'isLifetime', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'email', 'planName', 'durationDays', 'expiresAt', 'isLifetime',
+          'maxBots', 'maxViberBots', 'maxTelegramBots', 'maxFacebookPages', 'note', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.planName is string && data.planName.size() <= 80
+        && data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 3650
+        && data.expiresAt is string && data.expiresAt.size() <= 64
+        && data.isLifetime is bool
+        && (!('maxBots' in data) || (data.maxBots is int && data.maxBots >= 1 && data.maxBots <= 150))
+        && (!('maxViberBots' in data) || (data.maxViberBots is int && data.maxViberBots >= 0 && data.maxViberBots <= 50))
+        && (!('maxTelegramBots' in data) || (data.maxTelegramBots is int && data.maxTelegramBots >= 0 && data.maxTelegramBots <= 50))
+        && (!('maxFacebookPages' in data) || (data.maxFacebookPages is int && data.maxFacebookPages >= 0 && data.maxFacebookPages <= 50))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPricingConfig(data) {
+      return data.keys().hasAll(['id', 'headline', 'caption', 'plans', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'headline', 'caption', 'currency', 'contactText',
+          'defaultTrialDays', 'plans', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.headline is string && data.headline.size() >= 1 && data.headline.size() <= 140
+        && data.caption is string && data.caption.size() >= 1 && data.caption.size() <= 1200
+        && (!('currency' in data) || (data.currency is string && data.currency.size() <= 24))
+        && (!('contactText' in data) || (data.contactText is string && data.contactText.size() <= 400))
+        && (!('defaultTrialDays' in data) || (data.defaultTrialDays is int && data.defaultTrialDays >= 0 && data.defaultTrialDays <= 365))
+        && data.plans is list && data.plans.size() <= 6 && (data.plans.size() == 0 || data.plans[0] is map)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMaintenanceConfig(data) {
+      return data.keys().hasAll(['id', 'enabled', 'mainCaption', 'buttonColor', 'buttonAction', 'backgroundColor', 'textColor', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'enabled', 'mainCaption', 'subtitle', 'description', 'logoUrl',
+          'buttonText', 'buttonLink', 'buttonColor', 'buttonAction', 'backgroundColor',
+          'backgroundImageUrl', 'textColor', 'viberContact', 'telegramContact',
+          'startTime', 'expectedEndTime', 'updatedBy', 'updatedAtIso', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.enabled is bool
+        && data.mainCaption is string && data.mainCaption.size() >= 1 && data.mainCaption.size() <= 200
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 300))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 1024))
+        && (!('buttonText' in data) || (data.buttonText is string && data.buttonText.size() <= 80))
+        && (!('buttonLink' in data) || (data.buttonLink is string && data.buttonLink.size() <= 512))
+        && data.buttonColor is string && data.buttonColor.size() <= 32
+        && data.buttonAction in ['link', 'reload', 'contact_viber', 'contact_telegram', 'none']
+        && data.backgroundColor is string && data.backgroundColor.size() <= 32
+        && (!('backgroundImageUrl' in data) || (data.backgroundImageUrl is string && data.backgroundImageUrl.size() <= 1024))
+        && data.textColor is string && data.textColor.size() <= 32
+        && (!('viberContact' in data) || (data.viberContact is string && data.viberContact.size() <= 256))
+        && (!('telegramContact' in data) || (data.telegramContact is string && data.telegramContact.size() <= 256))
+        && (!('startTime' in data) || (data.startTime is string && data.startTime.size() <= 64))
+        && (!('expectedEndTime' in data) || (data.expectedEndTime is string && data.expectedEndTime.size() <= 64))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254))
+        && (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBankAccount(data) {
+      return data.keys().hasAll(['id', 'bankName', 'accountName', 'accountNumber', 'subscriptionLevel', 'price', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'bankName', 'logoUrl', 'accountName', 'accountNumber', 'caption',
+          'instructions', 'subscriptionLevel', 'price', 'priceText', 'isActive',
+          'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 120
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 1024))
+        && data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 160
+        && data.accountNumber is string && data.accountNumber.size() >= 1 && data.accountNumber.size() <= 120
+        && (!('caption' in data) || (data.caption is string && data.caption.size() <= 500))
+        && (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 1200))
+        && data.subscriptionLevel is string && data.subscriptionLevel.size() <= 80
+        && data.price is int && data.price >= 0 && data.price <= 100000000
+        && (!('priceText' in data) || (data.priceText is string && data.priceText.size() <= 80))
+        && data.isActive is bool
+        && (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data) {
+      return data.keys().hasAll([
+          'id', 'uid', 'userEmail', 'accountId', 'amount', 'bankType',
+          'transactionId', 'screenshotUrl', 'subscriptionLevel', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'userEmail', 'accountId', 'amount', 'currency', 'bankId',
+          'bankType', 'transactionId', 'screenshotUrl', 'subscriptionLevelId',
+          'subscriptionLevel', 'durationDays', 'maxViberBots', 'maxTelegramBots', 'maxFacebookPages',
+          'status', 'adminNote', 'reviewedBy', 'reviewedAt', 'createdAtIso',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 254
+        && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 160
+        && data.amount is int && data.amount >= 1 && data.amount <= 100000000
+        && (!('currency' in data) || (data.currency is string && data.currency.size() <= 24))
+        && (!('bankId' in data) || (data.bankId is string && data.bankId.size() <= 128))
+        && data.bankType is string && data.bankType.size() >= 1 && data.bankType.size() <= 120
+        && data.transactionId is string && data.transactionId.size() >= 1 && data.transactionId.size() <= 160
+        && data.screenshotUrl is string && data.screenshotUrl.size() >= 1 && data.screenshotUrl.size() <= 1024
+        && (!('subscriptionLevelId' in data) || (data.subscriptionLevelId is string && data.subscriptionLevelId.size() <= 80))
+        && data.subscriptionLevel is string && data.subscriptionLevel.size() >= 1 && data.subscriptionLevel.size() <= 80
+        && (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 3650))
+        && (!('maxViberBots' in data) || (data.maxViberBots is int && data.maxViberBots >= 0 && data.maxViberBots <= 50))
+        && (!('maxTelegramBots' in data) || (data.maxTelegramBots is int && data.maxTelegramBots >= 0 && data.maxTelegramBots <= 50))
+        && (!('maxFacebookPages' in data) || (data.maxFacebookPages is int && data.maxFacebookPages >= 0 && data.maxFacebookPages <= 50))
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 254))
+        && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 64))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminContact(data) {
+      return data.keys().hasAll(['id', 'platform', 'contactName', 'value', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'platform', 'contactName', 'value', 'description',
+          'isActive', 'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.platform in ['viber', 'telegram', 'phone', 'other']
+        && data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 120
+        && data.value is string && data.value.size() >= 1 && data.value.size() <= 256
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && data.isActive is bool
+        && (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSecurityEvent(data) {
+      return data.keys().hasAll(['id', 'type', 'severity', 'message', 'createdAtIso', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'type', 'severity', 'uid', 'email', 'ipAddress',
+          'userAgent', 'route', 'message', 'details', 'createdAtIso', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.type in [
+          'login_success', 'login_failed', 'suspicious_activity',
+          'unauthorized_access', 'api_error', 'rate_limited',
+          'session_revoked', 'maintenance_blocked'
+        ]
+        && data.severity in ['info', 'warning', 'critical']
+        && (!('uid' in data) || (data.uid is string && data.uid.size() <= 128))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 128))
+        && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 300))
+        && (!('route' in data) || (data.route is string && data.route.size() <= 200))
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 512
+        && (!('details' in data) || (data.details is string && data.details.size() <= 2000))
+        && data.createdAtIso is string && data.createdAtIso.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserSession(data) {
+      return data.keys().hasAll(['id', 'uid', 'email', 'isRevoked', 'lastSeenAt', 'createdAtIso', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'uid', 'email', 'displayName', 'ipAddress', 'userAgent',
+          'isRevoked', 'revokedAt', 'revokedBy', 'lastSeenAt', 'createdAtIso',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 128))
+        && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 300))
+        && data.isRevoked is bool
+        && (!('revokedAt' in data) || (data.revokedAt is string && data.revokedAt.size() <= 64))
+        && (!('revokedBy' in data) || (data.revokedBy is string && data.revokedBy.size() <= 254))
+        && data.lastSeenAt is string && data.lastSeenAt.size() <= 64
+        && data.createdAtIso is string && data.createdAtIso.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorEmail', 'action', 'targetType', 'summary', 'createdAtIso', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'actorUid', 'actorEmail', 'action', 'targetType',
+          'targetId', 'summary', 'createdAtIso', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 254
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 120
+        && data.targetType in ['user', 'payment', 'bank', 'subscription', 'contact', 'bot_health', 'security', 'maintenance', 'system']
+        && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128))
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600
+        && data.createdAtIso is string && data.createdAtIso.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMediaAsset(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'mimeType', 'dataBase64', 'purpose', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'mimeType', 'dataBase64', 'fileName', 'purpose', 'createdAt'])
+        && isValidId(data.id)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.mimeType in ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 900000
+        && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 200))
+        && data.purpose in ['bank_logo', 'payment_screenshot', 'maintenance_asset', 'maintenance_logo', 'maintenance_bg']
+        && data.createdAt is timestamp;
+    }
+
     function isValidBot(data) {
       return data.keys().hasAll(['id', 'ownerUid', 'name', 'platform', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'ownerUid', 'name', 'platform', 'status', 'encryptedToken', 'tokenMasked',
-          'botUsername', 'botPlatformId', 'webhookUrl', 'webhookStatus', 'syncMode',
-          'lastSyncAt', 'lastError', 'permissions', 'createdAt', 'updatedAt'
+          'botUsername', 'botPlatformId', 'avatarUrl', 'pageCategory', 'oauthConnectedAt',
+          'grantedScopes', 'webhookSubscribed', 'webhookUrl', 'webhookStatus', 'syncMode',
+          'lastSyncAt', 'lastError', 'healthStatus', 'lastCheckedAt', 'healthErrorDetails',
+          'permissions', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
-        && data.platform in ['viber', 'telegram']
+        && data.platform in ['viber', 'telegram', 'facebook']
         && data.status in ['connected', 'disconnected', 'error', 'awaiting_config']
         && (!('encryptedToken' in data) || (data.encryptedToken is string && data.encryptedToken.size() <= 2048))
         && (!('tokenMasked' in data) || (data.tokenMasked is string && data.tokenMasked.size() <= 64))
         && (!('botUsername' in data) || (data.botUsername is string && data.botUsername.size() <= 128))
         && (!('botPlatformId' in data) || (data.botPlatformId is string && data.botPlatformId.size() <= 128))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 1024))
+        && (!('pageCategory' in data) || (data.pageCategory is string && data.pageCategory.size() <= 160))
+        && (!('oauthConnectedAt' in data) || (data.oauthConnectedAt is string && data.oauthConnectedAt.size() <= 64))
+        && (!('grantedScopes' in data) || (data.grantedScopes is list && data.grantedScopes.size() <= 25 && (data.grantedScopes.size() == 0 || data.grantedScopes[0] is string)))
+        && (!('webhookSubscribed' in data) || data.webhookSubscribed is bool)
         && (!('webhookUrl' in data) || (data.webhookUrl is string && data.webhookUrl.size() <= 512))
         && (!('webhookStatus' in data) || (data.webhookStatus in ['active', 'pending', 'error', 'polling', 'unset']))
         && (!('syncMode' in data) || (data.syncMode in ['webhook', 'polling']))
         && (!('lastSyncAt' in data) || (data.lastSyncAt is string && data.lastSyncAt.size() <= 64))
         && (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 1000))
+        && (!('healthStatus' in data) || (data.healthStatus in ['connected', 'disconnected', 'api_error', 'invalid_token', 'webhook_error', 'permission_error']))
+        && (!('lastCheckedAt' in data) || (data.lastCheckedAt is string && data.lastCheckedAt.size() <= 64))
+        && (!('healthErrorDetails' in data) || (data.healthErrorDetails is string && data.healthErrorDetails.size() <= 1000))
         && (!('permissions' in data) || data.permissions is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -80,12 +339,12 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerUid', 'botId', 'platform', 'platformUserId', 'platformName',
           'displayName', 'avatarUrl', 'username', 'isSubscribed', 'lastMessageText',
-          'lastMessageAt', 'unreadCount', 'firstContactAt', 'createdAt', 'updatedAt'
+          'lastMessageAt', 'lastIncomingAt', 'unreadCount', 'firstContactAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && isValidId(data.botId)
-        && data.platform in ['viber', 'telegram']
+        && data.platform in ['viber', 'telegram', 'facebook']
         && data.platformUserId is string && data.platformUserId.size() >= 1 && data.platformUserId.size() <= 256
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 160
         && data.isSubscribed is bool
@@ -95,6 +354,7 @@ service cloud.firestore {
         && (!('username' in data) || (data.username is string && data.username.size() <= 128))
         && (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 2000))
         && (!('lastMessageAt' in data) || (data.lastMessageAt is string && data.lastMessageAt.size() <= 64))
+        && (!('lastIncomingAt' in data) || (data.lastIncomingAt is string && data.lastIncomingAt.size() <= 64))
         && (!('firstContactAt' in data) || (data.firstContactAt is string && data.firstContactAt.size() <= 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -111,7 +371,7 @@ service cloud.firestore {
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && isValidId(data.customerId)
         && isValidId(data.botId)
-        && data.platform in ['viber', 'telegram']
+        && data.platform in ['viber', 'telegram', 'facebook']
         && data.platformUserId is string && data.platformUserId.size() >= 1 && data.platformUserId.size() <= 256
         && data.direction in ['incoming', 'outgoing']
         && data.senderType in ['customer', 'admin', 'flow', 'broadcast']
@@ -130,14 +390,14 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'ownerUid', 'title', 'botId', 'platform', 'messageType', 'totalTargets', 'successCount', 'failedCount', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'ownerUid', 'title', 'botId', 'platform', 'messageType', 'text',
-          'mediaUrl', 'dedupeKey', 'totalTargets', 'successCount', 'failedCount',
-          'status', 'startedAt', 'completedAt', 'createdAt', 'updatedAt'
+          'mediaUrl', 'messagingTag', 'dedupeKey', 'totalTargets', 'successCount', 'failedCount',
+          'status', 'startedAt', 'completedAt', 'deliveryReport', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
         && data.botId is string && data.botId.size() >= 1 && data.botId.size() <= 128
-        && data.platform in ['viber', 'telegram', 'multi']
+        && data.platform in ['viber', 'telegram', 'facebook', 'multi']
         && data.messageType in ['text', 'image', 'audio', 'file']
         && data.totalTargets is int && data.totalTargets >= 0 && data.totalTargets <= 100000
         && data.successCount is int && data.successCount >= 0 && data.successCount <= 100000
@@ -145,9 +405,11 @@ service cloud.firestore {
         && data.status in ['queued', 'running', 'completed', 'cancelled', 'failed']
         && (!('text' in data) || (data.text is string && data.text.size() <= 4096))
         && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 1024))
+        && (!('messagingTag' in data) || (data.messagingTag in ['RESPONSE', 'CONFIRMED_EVENT_UPDATE', 'POST_PURCHASE_UPDATE', 'ACCOUNT_UPDATE']))
         && (!('dedupeKey' in data) || (data.dedupeKey is string && data.dedupeKey.size() <= 128))
         && (!('startedAt' in data) || (data.startedAt is string && data.startedAt.size() <= 64))
         && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64))
+        && (!('deliveryReport' in data) || (data.deliveryReport is list && data.deliveryReport.size() <= 100 && (data.deliveryReport.size() == 0 || data.deliveryReport[0] is map)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -163,7 +425,7 @@ service cloud.firestore {
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.botId is string && data.botId.size() >= 1 && data.botId.size() <= 128
-        && data.platform in ['all', 'viber', 'telegram']
+        && data.platform in ['all', 'viber', 'telegram', 'facebook']
         && data.isActive is bool
         && (!('triggerKeywords' in data) || (data.triggerKeywords is list && data.triggerKeywords.size() <= 20 && (data.triggerKeywords.size() == 0 || data.triggerKeywords[0] is string)))
         && data.nodes is list && data.nodes.size() <= 50 && (data.nodes.size() == 0 || data.nodes[0] is map)
@@ -177,7 +439,7 @@ service cloud.firestore {
     function isValidSettings(data) {
       return data.keys().hasAll(['id', 'ownerUid', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'ownerUid', 'soundEnabled', 'volume', 'viberTone', 'telegramTone',
+          'id', 'ownerUid', 'soundEnabled', 'volume', 'viberTone', 'telegramTone', 'facebookTone',
           'browserNotificationsEnabled', 'platformName', 'defaultWebhookBaseUrl',
           'broadcastRateLimitMs', 'broadcastRequireConfirm', 'updatedAt'
         ])
@@ -187,6 +449,7 @@ service cloud.firestore {
         && (!('volume' in data) || (data.volume is int && data.volume >= 0 && data.volume <= 100))
         && (!('viberTone' in data) || (data.viberTone is string && data.viberTone.size() <= 64))
         && (!('telegramTone' in data) || (data.telegramTone is string && data.telegramTone.size() <= 64))
+        && (!('facebookTone' in data) || (data.facebookTone is string && data.facebookTone.size() <= 64))
         && (!('browserNotificationsEnabled' in data) || data.browserNotificationsEnabled is bool)
         && (!('platformName' in data) || (data.platformName is string && data.platformName.size() <= 100))
         && (!('defaultWebhookBaseUrl' in data) || (data.defaultWebhookBaseUrl is string && data.defaultWebhookBaseUrl.size() <= 512))
@@ -200,7 +463,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['id', 'ownerUid', 'source', 'botId', 'severity', 'message', 'details', 'createdAt'])
         && isValidId(data.id)
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
-        && data.source in ['viber_api', 'telegram_api', 'webhook', 'broadcast', 'flow', 'database', 'system']
+        && data.source in ['viber_api', 'telegram_api', 'facebook_api', 'webhook', 'broadcast', 'flow', 'database', 'system']
         && data.severity in ['info', 'warning', 'error']
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 512
         && (!('botId' in data) || (data.botId is string && data.botId.size() <= 128))
@@ -211,6 +474,192 @@ service cloud.firestore {
     // Connection test document for startup check
     match /test/connection {
       allow get: if true;
+    }
+
+    // Public pricing & maintenance config
+    match /platform_config/{configId} {
+      allow get: if isValidId(configId) && (configId in ['pricing', 'maintenance'] || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(configId)
+        && isAdmin()
+        && incoming().id == configId
+        && incoming().updatedAt == request.time
+        && (
+          (configId == 'pricing' && isValidPricingConfig(incoming())) ||
+          (configId == 'maintenance' && isValidMaintenanceConfig(incoming()))
+        );
+      allow update: if isValidId(configId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && (
+          (configId == 'pricing' && isValidPricingConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'headline', 'caption', 'currency', 'contactText', 'defaultTrialDays', 'plans', 'updatedAt'
+          ])) ||
+          (configId == 'maintenance' && isValidMaintenanceConfig(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'enabled', 'mainCaption', 'subtitle', 'description', 'logoUrl',
+            'buttonText', 'buttonLink', 'buttonColor', 'buttonAction', 'backgroundColor',
+            'backgroundImageUrl', 'textColor', 'viberContact', 'telegramContact',
+            'startTime', 'expectedEndTime', 'updatedBy', 'updatedAtIso', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    // Bank & Payment Accounts (Admin manages; Users read active accounts)
+    match /bank_accounts/{bankId} {
+      allow get: if isValidId(bankId) && isSignedIn() && (resource == null || existing().isActive == true || isAdmin());
+      allow list: if isSignedIn() && (resource.data.isActive == true || isBootstrappedAdmin());
+      allow create: if isValidId(bankId)
+        && isAdmin()
+        && isValidBankAccount(incoming())
+        && incoming().id == bankId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(bankId)
+        && isAdmin()
+        && isValidBankAccount(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'bankName', 'logoUrl', 'accountName', 'accountNumber', 'caption',
+          'instructions', 'subscriptionLevel', 'price', 'priceText',
+          'isActive', 'sortOrder', 'updatedAt'
+        ]);
+      allow delete: if isValidId(bankId) && isAdmin();
+    }
+
+    // Payment Requests (User submits pending; Admin reviews/approves/rejects)
+    match /payment_requests/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (resource == null || existing().uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isValidId(paymentId)
+        && isSignedIn()
+        && isValidPaymentRequest(incoming())
+        && incoming().id == paymentId
+        && incoming().uid == request.auth.uid
+        && incoming().userEmail.lower() == request.auth.token.email.lower()
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(paymentId)
+        && isAdmin()
+        && isValidPaymentRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().status == 'pending' || isBootstrappedAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminNote', 'reviewedBy', 'reviewedAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(paymentId) && isAdmin();
+    }
+
+    // Support Contact Management (Admin manages; active contacts visible to Users & Login page)
+    match /admin_contacts/{contactId} {
+      allow get: if isValidId(contactId) && (resource == null || existing().isActive == true || isAdmin());
+      allow list: if resource.data.isActive == true || isBootstrappedAdmin();
+      allow create: if isValidId(contactId)
+        && isAdmin()
+        && isValidAdminContact(incoming())
+        && incoming().id == contactId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(contactId)
+        && isAdmin()
+        && isValidAdminContact(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'platform', 'contactName', 'value', 'description', 'isActive', 'sortOrder', 'updatedAt'
+        ]);
+      allow delete: if isValidId(contactId) && isAdmin();
+    }
+
+    // Security Events (Admin read/list/delete; user can log own login_success/login_failed)
+    match /security_events/{eventId} {
+      allow get: if isValidId(eventId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(eventId)
+        && isSignedIn()
+        && isValidSecurityEvent(incoming())
+        && incoming().id == eventId
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().uid == request.auth.uid && incoming().type in ['login_success', 'login_failed'])
+        );
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+
+    // User Sessions (Admin monitors & revokes; User registers heartbeat for own session)
+    match /user_sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isSignedIn() && (resource == null || existing().uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isValidId(sessionId)
+        && isSignedIn()
+        && isValidUserSession(incoming())
+        && incoming().id == sessionId
+        && incoming().uid == request.auth.uid
+        && incoming().isRevoked == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(sessionId)
+        && isSignedIn()
+        && isValidUserSession(incoming())
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'isRevoked', 'revokedAt', 'revokedBy', 'lastSeenAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().uid == request.auth.uid &&
+            existing().isRevoked == false &&
+            incoming().isRevoked == false &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastSeenAt', 'displayName', 'userAgent', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(sessionId) && isAdmin();
+    }
+
+    // Admin Activity Audit Logs (Immutable once created)
+    match /admin_audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(logId)
+        && isAdmin()
+        && isValidAdminAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow delete: if isValidId(logId) && isBootstrappedAdmin();
+    }
+
+    // Verified Media Assets (Bank Logos, Payment Screenshots, Maintenance Assets)
+    match /media_assets/{assetId} {
+      allow get: if isValidId(assetId) && (
+        resource == null ||
+        existing().purpose in ['bank_logo', 'maintenance_asset', 'maintenance_logo', 'maintenance_bg'] ||
+        (isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin()))
+      );
+      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isValidId(assetId)
+        && isSignedIn()
+        && isValidMediaAsset(incoming())
+        && incoming().id == assetId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (incoming().purpose == 'payment_screenshot' || isAdmin());
+      allow delete: if isValidId(assetId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
     }
 
     // Admins collection
@@ -233,44 +682,173 @@ service cloud.firestore {
       allow delete: if isValidId(adminId) && isBootstrappedAdmin();
     }
 
-    // Bots collection
-    match /bots/{botId} {
-      allow get: if isValidId(botId) && (resource == null || isWorkspaceOwner(existing()));
-      allow list: if resource.data.ownerUid == currentOwnerId() || (isSignedIn() && request.auth.token.email == 'ultraspin168@gmail.com');
-      allow create: if isValidId(botId)
-        && isValidBot(incoming())
-        && incoming().id == botId
-        && incoming().ownerUid == currentOwnerId()
+    // Users collection (tracks expiry dates, maxViberBots/maxTelegramBots, sessionRevokedAfter)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isBootstrappedAdmin() ||
+          isAdmin() ||
+          (
+            request.auth.uid == userId
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && incoming().role == 'user'
+            && incoming().isLifetime == false
+            && !('sessionRevokedAfter' in incoming())
+            && (
+              incoming().expiresAt == '' ||
+              (
+                exists(/databases/$(database)/documents/preassigned_users/$(userEmailInviteId())) &&
+                incoming().expiresAt == get(/databases/$(database)/documents/preassigned_users/$(userEmailInviteId())).data.expiresAt
+              )
+            )
+            && (
+              !('maxBots' in incoming()) ||
+              incoming().maxBots == 4 ||
+              (
+                exists(/databases/$(database)/documents/preassigned_users/$(userEmailInviteId())) &&
+                incoming().maxBots == get(/databases/$(database)/documents/preassigned_users/$(userEmailInviteId())).data.get('maxBots', 4)
+              )
+            )
+            && (
+              !('maxViberBots' in incoming()) ||
+              incoming().maxViberBots == 2 ||
+              (
+                exists(/databases/$(database)/documents/preassigned_users/$(userEmailInviteId())) &&
+                incoming().maxViberBots == get(/databases/$(database)/documents/preassigned_users/$(userEmailInviteId())).data.get('maxViberBots', 2)
+              )
+            )
+            && (
+              !('maxTelegramBots' in incoming()) ||
+              incoming().maxTelegramBots == 2 ||
+              (
+                exists(/databases/$(database)/documents/preassigned_users/$(userEmailInviteId())) &&
+                incoming().maxTelegramBots == get(/databases/$(database)/documents/preassigned_users/$(userEmailInviteId())).data.get('maxTelegramBots', 2)
+              )
+            )
+            && (
+              !('maxFacebookPages' in incoming()) ||
+              incoming().maxFacebookPages == 2 ||
+              (
+                exists(/databases/$(database)/documents/preassigned_users/$(userEmailInviteId())) &&
+                incoming().maxFacebookPages == get(/databases/$(database)/documents/preassigned_users/$(userEmailInviteId())).data.get('maxFacebookPages', 2)
+              )
+            )
+          )
+        );
+      allow update: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'role', 'planName', 'planStartDate', 'expiresAt', 'isLifetime',
+              'maxBots', 'maxViberBots', 'maxTelegramBots', 'maxFacebookPages', 'lastPaymentStatus',
+              'sessionRevokedAfter', 'note', 'displayName', 'photoURL', 'lastLoginAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'lastLoginAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Preassigned user plans by email
+    match /preassigned_users/{inviteId} {
+      allow get: if isValidId(inviteId) && isSignedIn() && (
+        isAdmin() ||
+        inviteId == userEmailInviteId()
+      );
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && resource.data.email == request.auth.token.email);
+      allow create: if isValidId(inviteId)
+        && isAdmin()
+        && isValidPreassignedUser(incoming())
+        && incoming().id == inviteId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(botId)
-        && isWorkspaceOwner(existing())
-        && isValidBot(incoming())
+      allow update: if isValidId(inviteId)
+        && isAdmin()
+        && isValidPreassignedUser(incoming())
         && incoming().id == existing().id
-        && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'status', 'encryptedToken', 'tokenMasked', 'botUsername',
-          'botPlatformId', 'webhookUrl', 'webhookStatus', 'syncMode',
-          'lastSyncAt', 'lastError', 'permissions', 'updatedAt'
+          'email', 'planName', 'durationDays', 'expiresAt', 'isLifetime',
+          'maxBots', 'maxViberBots', 'maxTelegramBots', 'maxFacebookPages', 'note', 'updatedAt'
         ]);
-      allow delete: if isValidId(botId) && isWorkspaceOwner(existing());
+      allow delete: if isValidId(inviteId) && isAdmin();
     }
 
-    // Customers collection
+    // Bots collection (Technical metadata; Admin may inspect technical health or update health fields only)
+    match /bots/{botId} {
+      allow get: if isValidId(botId) && isSignedIn() && (resource == null || existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isValidId(botId)
+        && isSignedIn()
+        && isValidBot(incoming())
+        && incoming().id == botId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(botId)
+        && isSignedIn()
+        && isValidBot(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().platform == existing().platform
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'status', 'encryptedToken', 'tokenMasked', 'botUsername',
+              'botPlatformId', 'avatarUrl', 'pageCategory', 'oauthConnectedAt',
+              'grantedScopes', 'webhookSubscribed', 'webhookUrl', 'webhookStatus', 'syncMode',
+              'lastSyncAt', 'lastError', 'healthStatus', 'lastCheckedAt', 'healthErrorDetails',
+              'permissions', 'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'webhookStatus', 'lastError', 'healthStatus', 'lastCheckedAt', 'healthErrorDetails', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(botId) && isSignedIn() && existing().ownerUid == request.auth.uid;
+    }
+
+    // Customers collection — STRICT PRIVACY: ownerUid ONLY (Admins CANNOT read or store User Customers)
     match /customers/{customerId} {
-      allow get: if isValidId(customerId) && (resource == null || isWorkspaceOwner(existing()));
-      allow list: if resource.data.ownerUid == currentOwnerId() || (isSignedIn() && request.auth.token.email == 'ultraspin168@gmail.com');
+      allow get: if isValidId(customerId) && (resource == null || isStrictOwner(existing()));
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
       allow create: if isValidId(customerId)
+        && isSignedIn()
         && isValidCustomer(incoming())
         && incoming().id == customerId
-        && incoming().ownerUid == currentOwnerId()
+        && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/bots/$(incoming().botId));
+        && exists(/databases/$(database)/documents/bots/$(incoming().botId))
+        && get(/databases/$(database)/documents/bots/$(incoming().botId)).data.ownerUid == request.auth.uid;
       allow update: if isValidId(customerId)
-        && isWorkspaceOwner(existing())
+        && isStrictOwner(existing())
         && isValidCustomer(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
@@ -284,45 +862,51 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['unreadCount', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'platformName', 'avatarUrl', 'username', 'isSubscribed',
-            'lastMessageText', 'lastMessageAt', 'unreadCount', 'updatedAt'
+            'lastMessageText', 'lastMessageAt', 'lastIncomingAt', 'unreadCount', 'updatedAt'
           ])
         );
-      allow delete: if isValidId(customerId) && isWorkspaceOwner(existing());
+      allow delete: if isValidId(customerId) && isStrictOwner(existing());
     }
 
-    // Messages collection
+    // Messages collection — STRICT PRIVACY: ownerUid ONLY (Admins CANNOT read User Chat History)
     match /messages/{messageId} {
-      allow get: if isValidId(messageId) && (resource == null || isWorkspaceOwner(existing()));
-      allow list: if resource.data.ownerUid == currentOwnerId() || (isSignedIn() && request.auth.token.email == 'ultraspin168@gmail.com');
+      allow get: if isValidId(messageId) && (resource == null || isStrictOwner(existing()));
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
       allow create: if isValidId(messageId)
+        && isSignedIn()
         && isValidMessage(incoming())
         && incoming().id == messageId
-        && incoming().ownerUid == currentOwnerId()
+        && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/bots/$(incoming().botId))
-        && exists(/databases/$(database)/documents/customers/$(incoming().customerId));
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId))
+        && get(/databases/$(database)/documents/bots/$(incoming().botId)).data.ownerUid == request.auth.uid
+        && get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.ownerUid == request.auth.uid;
       allow update: if isValidId(messageId)
-        && isWorkspaceOwner(existing())
+        && isStrictOwner(existing())
         && isValidMessage(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'errorMessage', 'platformMessageId']);
-      allow delete: if isValidId(messageId) && isWorkspaceOwner(existing());
+      allow delete: if isValidId(messageId) && isStrictOwner(existing());
     }
 
-    // Broadcasts collection
+    // Broadcasts collection — Strict ownerUid isolation
     match /broadcasts/{broadcastId} {
-      allow get: if isValidId(broadcastId) && (resource == null || isWorkspaceOwner(existing()));
-      allow list: if resource.data.ownerUid == currentOwnerId() || (isSignedIn() && request.auth.token.email == 'ultraspin168@gmail.com');
+      allow get: if isValidId(broadcastId) && (resource == null || isStrictOwner(existing()));
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
       allow create: if isValidId(broadcastId)
+        && isSignedIn()
         && isValidBroadcast(incoming())
         && incoming().id == broadcastId
-        && incoming().ownerUid == currentOwnerId()
+        && incoming().ownerUid == request.auth.uid
+        && incoming().successCount == 0
+        && incoming().failedCount == 0
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(broadcastId)
-        && isWorkspaceOwner(existing())
+        && isStrictOwner(existing())
         && isValidBroadcast(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
@@ -330,23 +914,24 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && !(existing().status in ['completed', 'cancelled'])
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'successCount', 'failedCount', 'status', 'startedAt', 'completedAt', 'updatedAt'
+          'successCount', 'failedCount', 'status', 'startedAt', 'completedAt', 'deliveryReport', 'updatedAt'
         ]);
-      allow delete: if isValidId(broadcastId) && isWorkspaceOwner(existing());
+      allow delete: if isValidId(broadcastId) && isStrictOwner(existing());
     }
 
-    // Flows collection
+    // Flows collection — Strict ownerUid isolation
     match /flows/{flowId} {
-      allow get: if isValidId(flowId) && (resource == null || isWorkspaceOwner(existing()));
-      allow list: if resource.data.ownerUid == currentOwnerId() || (isSignedIn() && request.auth.token.email == 'ultraspin168@gmail.com');
+      allow get: if isValidId(flowId) && (resource == null || isStrictOwner(existing()));
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
       allow create: if isValidId(flowId)
+        && isSignedIn()
         && isValidFlow(incoming())
         && incoming().id == flowId
-        && incoming().ownerUid == currentOwnerId()
+        && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(flowId)
-        && isWorkspaceOwner(existing())
+        && isStrictOwner(existing())
         && isValidFlow(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
@@ -360,46 +945,47 @@ service cloud.firestore {
             'nodes', 'edges', 'executionCount', 'lastExecutedAt', 'updatedAt'
           ])
         );
-      allow delete: if isValidId(flowId) && isWorkspaceOwner(existing());
+      allow delete: if isValidId(flowId) && isStrictOwner(existing());
     }
 
-    // Settings collection
+    // Settings collection — Strict ownerUid isolation
     match /settings/{settingId} {
-      allow get: if isValidId(settingId) && (
-        settingId == ('settings_' + currentOwnerId()) ||
-        isBootstrappedAdmin() ||
-        (resource != null && isWorkspaceOwner(existing()))
+      allow get: if isValidId(settingId) && isSignedIn() && (
+        settingId == ('settings_' + request.auth.uid) ||
+        (resource != null && isStrictOwner(existing()))
       );
-      allow list: if resource.data.ownerUid == currentOwnerId() || (isSignedIn() && request.auth.token.email == 'ultraspin168@gmail.com');
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
       allow create: if isValidId(settingId)
+        && isSignedIn()
         && isValidSettings(incoming())
         && incoming().id == settingId
-        && incoming().ownerUid == currentOwnerId()
+        && incoming().ownerUid == request.auth.uid
         && incoming().updatedAt == request.time;
       allow update: if isValidId(settingId)
-        && isWorkspaceOwner(existing())
+        && isStrictOwner(existing())
         && isValidSettings(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'soundEnabled', 'volume', 'viberTone', 'telegramTone',
+          'soundEnabled', 'volume', 'viberTone', 'telegramTone', 'facebookTone',
           'browserNotificationsEnabled', 'platformName', 'defaultWebhookBaseUrl',
           'broadcastRateLimitMs', 'broadcastRequireConfirm', 'updatedAt'
         ]);
-      allow delete: if isValidId(settingId) && isWorkspaceOwner(existing());
+      allow delete: if isValidId(settingId) && isStrictOwner(existing());
     }
 
-    // Error Logs collection
+    // Technical Error Logs collection
     match /error_logs/{logId} {
-      allow get: if isValidId(logId) && (resource == null || isWorkspaceOwner(existing()));
-      allow list: if resource.data.ownerUid == currentOwnerId() || (isSignedIn() && request.auth.token.email == 'ultraspin168@gmail.com');
+      allow get: if isValidId(logId) && isSignedIn() && (resource == null || isStrictOwner(existing()) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());
       allow create: if isValidId(logId)
+        && isSignedIn()
         && isValidErrorLog(incoming())
         && incoming().id == logId
-        && incoming().ownerUid == currentOwnerId()
+        && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time;
-      allow delete: if isValidId(logId) && isWorkspaceOwner(existing());
+      allow delete: if isValidId(logId) && isSignedIn() && (isStrictOwner(existing()) || isAdmin());
     }
   }
 }

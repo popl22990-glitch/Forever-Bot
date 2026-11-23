@@ -9,13 +9,32 @@ import {
   CheckCircle2,
   Users,
   X,
+  Lock,
+  FileText,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { authFetch, parseApiJson } from '../lib/apiClient';
-import type { BroadcastRecord, MessageType } from '../types';
+import { authFetch, parseApiJson, resolveApiUrl } from '../lib/apiClient';
+import type { BroadcastMessagingTag, BroadcastRecord, CustomerRecord, MessageType } from '../types';
+
+function isWithinMeta24h(customer: CustomerRecord): boolean {
+  if (!customer.lastIncomingAt) return false;
+  const ms = Date.parse(customer.lastIncomingAt);
+  if (!Number.isFinite(ms)) return false;
+  const diff = Date.now() - ms;
+  return diff >= 0 && diff <= 24 * 60 * 60 * 1000;
+}
 
 export const BroadcastPage: React.FC = () => {
-  const { workspaceUid, bots, customers, broadcasts, settings, createBroadcast } = useStore();
+  const {
+    workspaceUid,
+    bots,
+    customers,
+    broadcasts,
+    settings,
+    subscriptionStatus,
+    pricingConfig,
+    createBroadcast,
+  } = useStore();
 
   const connectedBots = useMemo(
     () => bots.filter((b) => b.status === 'connected'),
@@ -41,6 +60,7 @@ export const BroadcastPage: React.FC = () => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [title, setTitle] = useState('');
   const [messageType, setMessageType] = useState<MessageType>('text');
+  const [messagingTag, setMessagingTag] = useState<BroadcastMessagingTag>('RESPONSE');
   const [text, setText] = useState('');
   const [mediaUrl, setMediaUrl] = useState('');
   const [localFilePath, setLocalFilePath] = useState('');
@@ -51,6 +71,7 @@ export const BroadcastPage: React.FC = () => {
   const [uploading, setUploading] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [reportBroadcast, setReportBroadcast] = useState<BroadcastRecord | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(
     null
   );
@@ -61,6 +82,13 @@ export const BroadcastPage: React.FC = () => {
     const validIds = new Set(eligibleCustomers.map((c) => c.id));
     return Array.from(selectedIds).filter((id) => validIds.has(id));
   }, [selectedIds, eligibleCustomers]);
+
+  const fbOutside24hCount = useMemo(() => {
+    if (activeBot?.platform !== 'facebook') return 0;
+    return eligibleCustomers.filter(
+      (c) => effectiveSelected.includes(c.id) && !isWithinMeta24h(c)
+    ).length;
+  }, [activeBot?.platform, eligibleCustomers, effectiveSelected]);
 
   const toggleRecipient = (id: string) => {
     setSelectedIds((prev) => {
@@ -116,6 +144,10 @@ export const BroadcastPage: React.FC = () => {
 
   const launchBroadcast = async () => {
     if (!activeBot) return;
+    if (!subscriptionStatus.active) {
+      setFeedback({ type: 'err', msg: subscriptionStatus.reason });
+      return;
+    }
     if (effectiveSelected.length === 0) {
       setFeedback({ type: 'err', msg: 'Select at least one eligible customer.' });
       return;
@@ -139,6 +171,7 @@ export const BroadcastPage: React.FC = () => {
         customerId: c.id,
         platformUserId: c.platformUserId,
         displayName: c.displayName,
+        lastIncomingAt: c.lastIncomingAt || '',
       }));
 
     const broadcastId = `bc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -158,6 +191,7 @@ export const BroadcastPage: React.FC = () => {
           encryptedToken: activeBot.encryptedToken,
           recipients,
           messageType,
+          messagingTag: activeBot.platform === 'facebook' ? messagingTag : undefined,
           text: text.trim(),
           mediaUrl: mediaUrl.trim(),
           localFilePath,
@@ -180,12 +214,14 @@ export const BroadcastPage: React.FC = () => {
         botId: activeBot.id,
         platform: activeBot.platform,
         messageType,
+        messagingTag: activeBot.platform === 'facebook' ? messagingTag : 'RESPONSE',
         text: text.trim(),
         mediaUrl: mediaUrl.trim(),
         dedupeKey: dedupeKey.slice(0, 120),
         totalTargets: recipients.length,
         successCount: 0,
         failedCount: 0,
+        deliveryReport: [],
         status: 'running',
         startedAt: new Date().toISOString(),
         completedAt: '',
@@ -227,6 +263,23 @@ export const BroadcastPage: React.FC = () => {
             </div>
           </div>
 
+          {!subscriptionStatus.active && (
+            <div className="rounded-xl border border-red-500/40 bg-red-950/40 p-4 space-y-1.5 text-xs text-red-100">
+              <div className="flex items-center gap-2 font-semibold text-[#FDE68A]">
+                <Lock className="w-4 h-4 shrink-0 text-red-300" />
+                <span>Broadcast Blocked — Account Expired / Pending Activation</span>
+              </div>
+              <p className="text-red-200/90 leading-relaxed">{subscriptionStatus.reason}</p>
+              <p className="text-[11px] text-[#FDE68A]/90">
+                {pricingConfig.contactText}
+                {pricingConfig.plans.length > 0 &&
+                  ` (${pricingConfig.plans
+                    .map((p) => `${p.name}: ${p.priceText}`)
+                    .join(' · ')})`}
+              </p>
+            </div>
+          )}
+
           {feedback && (
             <div
               className={`rounded-lg border px-4 py-3 text-xs flex items-center gap-2 ${
@@ -247,22 +300,29 @@ export const BroadcastPage: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#C7B7B2]">
-                Connected Bot
+                Connected Bot / Facebook Page
               </label>
               <select
                 value={activeBot?.id || ''}
                 onChange={(e) => {
                   setSelectedBotId(e.target.value);
                   setSelectedIds(new Set());
+                  setMessagingTag('RESPONSE');
                 }}
                 className="w-full rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-sm text-[#FAF7F2] focus:border-[#D4AF37] focus:outline-none"
               >
                 {connectedBots.length === 0 ? (
-                  <option value="">No connected bots available</option>
+                  <option value="">No connected channels available</option>
                 ) : (
                   connectedBots.map((b) => (
                     <option key={b.id} value={b.id}>
-                      {b.name} ({b.platform === 'viber' ? 'Viber' : 'Telegram'})
+                      {b.name} (
+                      {b.platform === 'viber'
+                        ? 'Viber'
+                        : b.platform === 'facebook'
+                        ? 'Facebook Page'
+                        : 'Telegram'}
+                      )
                     </option>
                   ))
                 )}
@@ -282,6 +342,46 @@ export const BroadcastPage: React.FC = () => {
               />
             </div>
           </div>
+
+          {activeBot?.platform === 'facebook' && (
+            <div className="rounded-xl border border-[#1877F2]/35 bg-[#0B0608] p-4 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="font-semibold text-[#93C5FD]">
+                  Meta Messenger Policy &amp; Messaging Type
+                </label>
+                <span className="text-[11px] text-[#9C8B86]">Strict 24-Hour Window Enforcement</span>
+              </div>
+              <select
+                value={messagingTag}
+                onChange={(e) => setMessagingTag(e.target.value as BroadcastMessagingTag)}
+                className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white focus:border-[#1877F2] focus:outline-none"
+              >
+                <option value="RESPONSE">
+                  Standard 24-Hour Messaging Window (RESPONSE — Eligible active chats only)
+                </option>
+                <option value="CONFIRMED_EVENT_UPDATE">
+                  CONFIRMED_EVENT_UPDATE Tag (Non-promotional event reminders only)
+                </option>
+                <option value="POST_PURCHASE_UPDATE">
+                  POST_PURCHASE_UPDATE Tag (Non-promotional order/shipping updates only)
+                </option>
+                <option value="ACCOUNT_UPDATE">
+                  ACCOUNT_UPDATE Tag (Non-promotional account alerts only)
+                </option>
+              </select>
+              <p className="text-[11px] text-[#9C8B86] leading-relaxed">
+                Meta Messenger Platform prohibits promotional broadcasts outside the 24-hour customer interaction window. Recipients outside the 24h window are blocked automatically when using Standard 24-Hour Messaging.
+              </p>
+              {messagingTag === 'RESPONSE' && fbOutside24hCount > 0 && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-amber-200 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+                  <span>
+                    {fbOutside24hCount} of {effectiveSelected.length} selected recipient(s) are outside Meta&apos;s 24-hour window and will fail Meta policy validation unless they message the Page again.
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="space-y-2">
             <label className="block text-xs font-medium text-[#C7B7B2]">
@@ -348,9 +448,9 @@ export const BroadcastPage: React.FC = () => {
                 />
                 <button
                   type="button"
-                  disabled={uploading}
+                  disabled={!subscriptionStatus.active || uploading}
                   onClick={() => fileRef.current?.click()}
-                  className="rounded-lg border border-[#D4AF37]/40 bg-[#0B0608] px-3.5 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer whitespace-nowrap"
+                  className="rounded-lg border border-[#D4AF37]/40 bg-[#0B0608] px-3.5 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {uploading ? 'Uploading...' : 'Upload File'}
                 </button>
@@ -406,10 +506,11 @@ export const BroadcastPage: React.FC = () => {
               <div className="max-h-48 overflow-y-auto rounded-lg border border-white/10 bg-[#0B0608] divide-y divide-white/5">
                 {eligibleCustomers.map((c) => {
                   const checked = effectiveSelected.includes(c.id);
+                  const within24 = activeBot?.platform === 'facebook' ? isWithinMeta24h(c) : true;
                   return (
                     <label
                       key={c.id}
-                      className="flex items-center justify-between px-3 py-2 text-xs hover:bg-white/[0.03] cursor-pointer"
+                      className="flex items-center justify-between px-3 py-2 text-xs hover:bg-white/[0.03] cursor-pointer gap-2"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <input
@@ -419,6 +520,15 @@ export const BroadcastPage: React.FC = () => {
                           className="accent-[#D4AF37]"
                         />
                         <span className="text-[#FAF7F2] truncate">{c.displayName}</span>
+                        {activeBot?.platform === 'facebook' && (
+                          <span
+                            className={`text-[10px] font-medium shrink-0 ${
+                              within24 ? 'text-emerald-400' : 'text-amber-300'
+                            }`}
+                          >
+                            {within24 ? 'Within 24h' : 'Outside 24h'}
+                          </span>
+                        )}
                       </div>
                       <span className="font-mono text-[11px] text-[#7D6C67] shrink-0">
                         {c.platformUserId}
@@ -433,17 +543,27 @@ export const BroadcastPage: React.FC = () => {
           <div className="flex justify-end pt-2">
             <button
               type="button"
-              disabled={launching || !activeBot || effectiveSelected.length === 0}
-              onClick={() =>
-                settings.broadcastRequireConfirm
-                  ? setConfirmOpen(true)
-                  : launchBroadcast()
+              disabled={
+                !subscriptionStatus.active ||
+                launching ||
+                !activeBot ||
+                effectiveSelected.length === 0
               }
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#991B1B] via-[#B91C1C] to-[#D97706] px-5 py-2.5 text-sm font-semibold text-white hover:brightness-110 transition disabled:opacity-40 cursor-pointer"
+              onClick={() => {
+                if (!subscriptionStatus.active) {
+                  setFeedback({ type: 'err', msg: subscriptionStatus.reason });
+                  return;
+                }
+                if (settings.broadcastRequireConfirm) setConfirmOpen(true);
+                else launchBroadcast();
+              }}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#991B1B] via-[#B91C1C] to-[#D97706] px-5 py-2.5 text-sm font-semibold text-white hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               <Send className="w-4 h-4" />
               <span>
-                {launching
+                {!subscriptionStatus.active
+                  ? 'Broadcast Locked (Expired)'
+                  : launching
                   ? 'Dispatching...'
                   : `Send Broadcast (${effectiveSelected.length})`}
               </span>
@@ -464,14 +584,14 @@ export const BroadcastPage: React.FC = () => {
             <div className="rounded-xl bg-gradient-to-br from-[#7F1D1D] to-[#991B1B] border border-[#D4AF37]/30 p-4 space-y-2.5 text-sm text-white">
               {messageType === 'image' && mediaUrl && (
                 <img
-                  src={mediaUrl}
+                  src={resolveApiUrl(mediaUrl)}
                   alt="Preview"
                   referrerPolicy="no-referrer"
                   className="rounded-lg max-h-48 w-auto object-contain"
                 />
               )}
               {messageType === 'audio' && mediaUrl && (
-                <audio controls src={mediaUrl} className="w-full h-9" />
+                <audio controls src={resolveApiUrl(mediaUrl)} className="w-full h-9" />
               )}
               {messageType === 'file' && mediaUrl && (
                 <div className="flex items-center gap-2 text-xs text-[#FDE68A]">
@@ -564,7 +684,7 @@ export const BroadcastPage: React.FC = () => {
                           {bc.status}
                         </span>
                       </td>
-                      <td className="py-3 text-right">
+                      <td className="py-3 text-right space-x-2">
                         {bc.status === 'running' && (
                           <button
                             type="button"
@@ -573,6 +693,16 @@ export const BroadcastPage: React.FC = () => {
                           >
                             <StopCircle className="w-3.5 h-3.5" />
                             Stop
+                          </button>
+                        )}
+                        {bc.deliveryReport && bc.deliveryReport.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setReportBroadcast(bc)}
+                            className="inline-flex items-center gap-1 rounded border border-[#D4AF37]/35 px-2.5 py-1 text-[11px] text-[#FDE68A] hover:bg-white/5 cursor-pointer"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            Report
                           </button>
                         )}
                       </td>
@@ -620,6 +750,55 @@ export const BroadcastPage: React.FC = () => {
               >
                 Confirm & Send
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delivery Report Modal */}
+      {reportBroadcast && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="max-w-2xl w-full rounded-2xl border border-[#D4AF37]/40 bg-[#140A0D] p-6 space-y-4 max-h-[80vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <h4 className="font-display text-base font-semibold text-[#FAF7F2]">
+                  {reportBroadcast.title} — Delivery Report
+                </h4>
+                <p className="text-xs text-[#9C8B86] mt-0.5 tabular-nums">
+                  {reportBroadcast.platform.toUpperCase()} · Success: {reportBroadcast.successCount} · Failed: {reportBroadcast.failedCount}
+                  {reportBroadcast.messagingTag ? ` · Tag: ${reportBroadcast.messagingTag}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReportBroadcast(null)}
+                className="text-[#9C8B86] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-white/5 border border-white/10 rounded-xl bg-[#0B0608]">
+              {(reportBroadcast.deliveryReport || []).map((item, idx) => (
+                <div
+                  key={`${item.customerId}_${idx}`}
+                  className="px-4 py-2.5 text-xs flex items-start justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium text-[#FAF7F2] truncate">{item.displayName}</p>
+                    {item.error && (
+                      <p className="text-[11px] text-red-300 mt-0.5 break-words">{item.error}</p>
+                    )}
+                  </div>
+                  <span
+                    className={`font-semibold shrink-0 ${
+                      item.status === 'sent' ? 'text-emerald-400' : 'text-red-400'
+                    }`}
+                  >
+                    {item.status === 'sent' ? 'Delivered' : 'Failed'}
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
         </div>

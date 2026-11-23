@@ -53,7 +53,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
             Customer Directory ({customers.length})
           </h2>
           <p className="text-xs text-[#9C8B86]">
-            Real Viber and Telegram customers persisted permanently. Display names can be customized without altering original platform IDs.
+            Real Viber, Telegram, and Facebook Page Messenger customers persisted permanently. Display names can be customized without altering original platform IDs.
           </p>
         </div>
 
@@ -77,6 +77,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
             <option value="all">All Platforms</option>
             <option value="viber">Viber</option>
             <option value="telegram">Telegram</option>
+            <option value="facebook">Facebook</option>
           </select>
 
           <select
@@ -100,7 +101,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
             <Users className="w-9 h-9 text-[#D4AF37]/40 mx-auto" />
             <p className="text-sm font-medium text-[#FAF7F2]">No customer records found</p>
             <p className="text-xs text-[#9C8B86]">
-              Real customers appear automatically when users contact or subscribe to your connected Viber or Telegram bots.
+              Real customers appear automatically when users contact or message your connected Viber, Telegram, or Facebook Page channels.
             </p>
           </div>
         ) : (
@@ -176,8 +177,12 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
                         {cust.platformUserId}
                       </td>
                       <td className="py-3 px-4 text-[#C7B7B2]">
-                        {cust.platform === 'viber' ? 'Viber' : 'Telegram'} ·{' '}
-                        {bot?.name || cust.botId}
+                        {cust.platform === 'viber'
+                          ? 'Viber'
+                          : cust.platform === 'facebook'
+                          ? 'Facebook'
+                          : 'Telegram'}{' '}
+                        · {bot?.name || cust.botId}
                       </td>
                       <td className="py-3 px-4 text-[#D6C7C2] max-w-xs truncate">
                         {cust.lastMessageText || '—'}

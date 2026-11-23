@@ -10,11 +10,22 @@ import {
   Plus,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { authFetch, parseApiJson } from '../lib/apiClient';
+import { authFetch, getApiBaseUrl, parseApiJson } from '../lib/apiClient';
 import type { BotPermissions, BotRecord, Platform, SyncMode } from '../types';
 
 export const ChannelSettingsPage: React.FC = () => {
-  const { workspaceUid, bots, settings, upsertBot, deleteBot, logError } = useStore();
+  const {
+    workspaceUid,
+    bots,
+    settings,
+    subscriptionStatus,
+    syncMessagesNow,
+    upsertBot,
+    deleteBot,
+    reconnectFacebookPage,
+    disconnectFacebookPage,
+    logError,
+  } = useStore();
 
   const [selectedBotId, setSelectedBotId] = useState<string>('');
   const activeBot =
@@ -35,11 +46,23 @@ export const ChannelSettingsPage: React.FC = () => {
 
   const viberCount = bots.filter((b) => b.platform === 'viber').length;
   const telegramCount = bots.filter((b) => b.platform === 'telegram').length;
+  const facebookCount = bots.filter((b) => b.platform === 'facebook').length;
+  const maxBots = subscriptionStatus.isAdmin ? 999 : subscriptionStatus.maxBots;
+  const maxViberBots = subscriptionStatus.isAdmin ? 999 : subscriptionStatus.maxViberBots;
+  const maxTelegramBots = subscriptionStatus.isAdmin ? 999 : subscriptionStatus.maxTelegramBots;
+  const atBotLimit = !subscriptionStatus.isAdmin && bots.length >= maxBots;
+  const atViberLimit =
+    !subscriptionStatus.isAdmin && (viberCount >= maxViberBots || bots.length >= maxBots);
+  const atTelegramLimit =
+    !subscriptionStatus.isAdmin && (telegramCount >= maxTelegramBots || bots.length >= maxBots);
 
   const defaultWebhookFor = (bot: BotRecord) => {
     const base = (
-      settings.defaultWebhookBaseUrl || window.location.origin
+      settings.defaultWebhookBaseUrl || getApiBaseUrl() || window.location.origin
     ).replace(/\/+$/, '');
+    if (bot.platform === 'facebook') {
+      return `${base}/api/webhooks/facebook`;
+    }
     return `${base}/api/webhooks/${bot.platform}/${bot.id}`;
   };
 
@@ -65,7 +88,7 @@ export const ChannelSettingsPage: React.FC = () => {
           token: tokenInput.trim() || undefined,
           encryptedToken: !tokenInput.trim() ? activeBot.encryptedToken : undefined,
           syncMode: activeBot.syncMode || (activeBot.platform === 'telegram' ? 'polling' : 'webhook'),
-          webhookBaseUrl: settings.defaultWebhookBaseUrl || window.location.origin,
+          webhookBaseUrl: settings.defaultWebhookBaseUrl || getApiBaseUrl() || window.location.origin,
         }),
       });
       const json = await parseApiJson<{
@@ -189,9 +212,10 @@ export const ChannelSettingsPage: React.FC = () => {
 
   const handlePermissionToggle = async (key: keyof BotPermissions) => {
     if (!activeBot) return;
+    const defaultFlows = activeBot.platform === 'facebook' ? false : true;
     const current: BotPermissions = activeBot.permissions || {
       allowBroadcast: true,
-      allowFlows: true,
+      allowFlows: defaultFlows,
       allowMedia: true,
       autoCreateCustomer: true,
     };
@@ -204,14 +228,84 @@ export const ChannelSettingsPage: React.FC = () => {
     );
   };
 
+  const handleDiagnoseChannel = async () => {
+    if (!activeBot) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const targetUrl = webhookInput.trim() || defaultWebhookFor(activeBot);
+      const baseOrigin = targetUrl.replace(/\/api\/webhooks\/.*$/, '');
+      const res = await authFetch(`/api/bots/${encodeURIComponent(activeBot.id)}/diagnose`, {
+        method: 'POST',
+        body: JSON.stringify({
+          encryptedToken: activeBot.encryptedToken,
+          platform: activeBot.platform,
+          baseUrlOverride: baseOrigin,
+        }),
+      });
+      const json = await parseApiJson<{
+        ok: boolean;
+        botTest?: {
+          ok: boolean;
+          username?: string;
+          pendingUpdateCount?: number;
+          lastTelegramWebhookError?: string;
+          error?: string;
+        };
+        reachability?: {
+          reachable: boolean;
+          blockedByAuthProxy: boolean;
+          statusCode: number;
+          reason?: string;
+        };
+        testedBaseUrl?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || 'Diagnostic failed');
+      }
+
+      if (activeBot.platform === 'telegram' && activeBot.syncMode === 'polling') {
+        const pull = await syncMessagesNow();
+        setNotice({
+          type: 'ok',
+          text: `Telegram Bot OK (${json.botTest?.username || activeBot.name}) · Polling synced ${pull.processedCount} update(s).`,
+        });
+      } else if (json.reachability && !json.reachability.reachable) {
+        setNotice({
+          type: 'err',
+          text: json.reachability.reason || `Webhook URL (${json.testedBaseUrl}) is not publicly reachable.`,
+        });
+      } else {
+        setNotice({
+          type: 'ok',
+          text: `Bot API & Public Webhook Reachable (HTTP ${json.reachability?.statusCode ?? 200}). ${
+            json.botTest?.lastTelegramWebhookError
+              ? `Telegram notice: ${json.botTest.lastTelegramWebhookError}`
+              : ''
+          }`,
+        });
+      }
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Diagnostics failed',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCreateChannel = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPlatform === 'viber' && viberCount >= 2) {
-      setNotice({ type: 'err', text: 'Maximum 2 Viber channels allowed.' });
-      return;
-    }
-    if (newPlatform === 'telegram' && telegramCount >= 2) {
-      setNotice({ type: 'err', text: 'Maximum 2 Telegram channels allowed.' });
+    const platformLimitHit =
+      newPlatform === 'viber' ? atViberLimit : atTelegramLimit;
+    if (platformLimitHit) {
+      const limitNum = newPlatform === 'viber' ? maxViberBots : maxTelegramBots;
+      setNotice({
+        type: 'err',
+        text: `Maximum ${limitNum} ${newPlatform} bot(s) reached for your plan. Upgrade in Payments & Plans.`,
+      });
       return;
     }
     setBusy(true);
@@ -298,12 +392,12 @@ export const ChannelSettingsPage: React.FC = () => {
               Configured Channels
             </h2>
             <p className="text-xs text-[#9C8B86] tabular-nums">
-              {viberCount}/2 Viber · {telegramCount}/2 Telegram
+              {bots.length}/{subscriptionStatus.isAdmin ? '∞' : maxBots} Used ({viberCount} Viber · {telegramCount} TG · {facebookCount} FB)
             </p>
           </div>
           <button
             type="button"
-            disabled={bots.length >= 4}
+            disabled={atBotLimit}
             onClick={() => setNewChannelOpen((v) => !v)}
             className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
           >
@@ -322,12 +416,8 @@ export const ChannelSettingsPage: React.FC = () => {
               onChange={(e) => setNewPlatform(e.target.value as Platform)}
               className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white"
             >
-              <option value="viber" disabled={viberCount >= 2}>
-                Viber Channel ({viberCount}/2)
-              </option>
-              <option value="telegram" disabled={telegramCount >= 2}>
-                Telegram Channel ({telegramCount}/2)
-              </option>
+              <option value="viber">Viber Channel ({viberCount} active)</option>
+              <option value="telegram">Telegram Channel ({telegramCount} active)</option>
             </select>
             <input
               type="text"
@@ -403,14 +493,29 @@ export const ChannelSettingsPage: React.FC = () => {
         ) : (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
-              <div>
-                <h2 className="font-display text-lg font-semibold text-[#FAF7F2]">
-                  {activeBot.name} — Channel Settings
-                </h2>
-                <p className="text-xs text-[#9C8B86]">
-                  {activeBot.platform === 'viber' ? 'Viber Bot API' : 'Telegram Bot API'} ·{' '}
-                  {activeBot.botUsername || 'No username'} · ID {activeBot.botPlatformId || '—'}
-                </p>
+              <div className="flex items-center gap-3">
+                {activeBot.platform === 'facebook' && activeBot.avatarUrl && (
+                  <img
+                    src={activeBot.avatarUrl}
+                    alt={activeBot.name}
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-10 rounded-full object-cover border border-[#1877F2]/40 shrink-0"
+                  />
+                )}
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-[#FAF7F2]">
+                    {activeBot.name} — Channel Settings
+                  </h2>
+                  <p className="text-xs text-[#9C8B86]">
+                    {activeBot.platform === 'viber'
+                      ? 'Viber Bot API'
+                      : activeBot.platform === 'facebook'
+                      ? 'Facebook Page Messenger (Meta Graph API)'
+                      : 'Telegram Bot API'}{' '}
+                    · {activeBot.botUsername || activeBot.pageCategory || 'No handle'} · ID{' '}
+                    {activeBot.botPlatformId || '—'}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
@@ -445,37 +550,111 @@ export const ChannelSettingsPage: React.FC = () => {
               </div>
             )}
 
-            {/* Token Management */}
-            <form onSubmit={handleUpdateTokenAndTest} className="space-y-3">
-              <h3 className="text-sm font-semibold text-[#FDE68A] flex items-center gap-2">
-                <Shield className="w-4 h-4" />
-                API Token Vault (Masked: {activeBot.tokenMasked || 'Not set'})
-              </h3>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="password"
-                  value={tokenInput}
-                  onChange={(e) => setTokenInput(e.target.value)}
-                  placeholder="Enter new API token to rotate, or leave blank to test existing"
-                  className="flex-1 rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs font-mono text-white focus:border-[#D4AF37] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                  Test & Save Token
-                </button>
+            {/* Token or Meta Page Management */}
+            {activeBot.platform === 'facebook' ? (
+              <div className="rounded-xl border border-white/10 bg-[#0B0608] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-[#FDE68A] flex items-center gap-2">
+                    <Shield className="w-4 h-4" />
+                    Meta Page Access Token (Encrypted: {activeBot.tokenMasked || 'Linked'})
+                  </h3>
+                  <span className="text-[11px] text-[#9C8B86]">
+                    Webhook Subscribed:{' '}
+                    <strong className={activeBot.webhookSubscribed ? 'text-emerald-400' : 'text-amber-400'}>
+                      {activeBot.webhookSubscribed ? 'Yes' : 'Pending'}
+                    </strong>
+                  </span>
+                </div>
+                <p className="text-xs text-[#9C8B86]">
+                  Page Access Tokens are managed automatically through official Meta OAuth and stored encrypted on the server.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      setNotice(null);
+                      try {
+                        const r = await reconnectFacebookPage(activeBot.id);
+                        setNotice({
+                          type: r.webhookSubscribed ? 'ok' : 'err',
+                          text: r.webhookSubscribed
+                            ? 'Page Access Token verified & Messenger webhook subscribed.'
+                            : `Reconnected with note: ${r.warning || 'Verify webhook URL in Meta App Dashboard.'}`,
+                        });
+                      } catch (err) {
+                        setNotice({
+                          type: 'err',
+                          text: err instanceof Error ? err.message : 'Reconnect failed',
+                        });
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 rounded-lg bg-[#1877F2] px-3.5 py-2 text-xs font-semibold text-white hover:brightness-110 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                    Reconnect &amp; Subscribe Webhook
+                  </button>
+                  {activeBot.status === 'connected' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        setNotice(null);
+                        try {
+                          await disconnectFacebookPage(activeBot.id);
+                          setNotice({ type: 'ok', text: 'Facebook Page disconnected from Messenger webhook.' });
+                        } catch (err) {
+                          setNotice({
+                            type: 'err',
+                            text: err instanceof Error ? err.message : 'Disconnect failed',
+                          });
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="rounded-lg border border-white/15 px-3.5 py-2 text-xs font-medium text-[#FAF7F2] hover:bg-white/5 cursor-pointer"
+                    >
+                      Disconnect Page
+                    </button>
+                  )}
+                </div>
               </div>
-            </form>
+            ) : (
+              <form onSubmit={handleUpdateTokenAndTest} className="space-y-3">
+                <h3 className="text-sm font-semibold text-[#FDE68A] flex items-center gap-2">
+                  <Shield className="w-4 h-4" />
+                  API Token Vault (Masked: {activeBot.tokenMasked || 'Not set'})
+                </h3>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="password"
+                    value={tokenInput}
+                    onChange={(e) => setTokenInput(e.target.value)}
+                    placeholder="Enter new API token to rotate, or leave blank to test existing"
+                    className="flex-1 rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs font-mono text-white focus:border-[#D4AF37] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                    Test & Save Token
+                  </button>
+                </div>
+              </form>
+            )}
 
             {/* Webhook Configuration */}
             <div className="space-y-3 border-t border-white/10 pt-5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-[#FDE68A] flex items-center gap-2">
                   <Link2 className="w-4 h-4" />
-                  Webhook & Sync Configuration
+                  Webhook &amp; Sync Configuration
                 </h3>
                 <span className="text-xs text-[#C7B7B2]">
                   Status: <strong className="text-white">{activeBot.webhookStatus || 'unset'}</strong>
@@ -486,6 +665,7 @@ export const ChannelSettingsPage: React.FC = () => {
                 <input
                   type="url"
                   value={currentUrl}
+                  readOnly={activeBot.platform === 'facebook'}
                   onChange={(e) => setWebhookInput(e.target.value)}
                   className="flex-1 rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs font-mono text-[#FAF7F2] focus:border-[#D4AF37] focus:outline-none"
                 />
@@ -507,47 +687,72 @@ export const ChannelSettingsPage: React.FC = () => {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => handleWebhookAction('set')}
-                  className="rounded-lg border border-[#D4AF37]/40 bg-[#1B0D12] px-3.5 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer"
+                  onClick={handleDiagnoseChannel}
+                  className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2 text-xs font-medium text-emerald-200 hover:bg-emerald-950/50 cursor-pointer"
                 >
-                  Register HTTPS Webhook
+                  Run Connection &amp; Delivery Diagnostic
                 </button>
-                {activeBot.platform === 'telegram' && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleWebhookAction('polling')}
-                    className="rounded-lg border border-white/10 bg-[#0B0608] px-3.5 py-2 text-xs font-medium text-[#FAF7F2] hover:bg-white/5 cursor-pointer"
-                  >
-                    Use Live Polling Mode
-                  </button>
+                {activeBot.platform !== 'facebook' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleWebhookAction('set')}
+                      className="rounded-lg border border-[#D4AF37]/40 bg-[#1B0D12] px-3.5 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer"
+                    >
+                      Register HTTPS Webhook
+                    </button>
+                    {activeBot.platform === 'telegram' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleWebhookAction('polling')}
+                        className="rounded-lg border border-white/10 bg-[#0B0608] px-3.5 py-2 text-xs font-medium text-[#FAF7F2] hover:bg-white/5 cursor-pointer"
+                      >
+                        Use Live Polling Mode
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleWebhookAction('remove')}
+                      className="rounded-lg border border-red-500/30 px-3.5 py-2 text-xs font-medium text-red-300 hover:bg-red-950/30 cursor-pointer"
+                    >
+                      Remove Webhook
+                    </button>
+                  </>
                 )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleWebhookAction('remove')}
-                  className="rounded-lg border border-red-500/30 px-3.5 py-2 text-xs font-medium text-red-300 hover:bg-red-950/30 cursor-pointer"
-                >
-                  Remove Webhook
-                </button>
               </div>
+              <p className="text-[11px] text-[#9C8B86] leading-relaxed">
+                {activeBot.platform === 'facebook'
+                  ? 'Meta Messenger Webhooks require your Callback URL above + Verify Token configured in Meta App Dashboard → Messenger → Webhooks.'
+                  : 'Note: Viber Bot API requires a publicly reachable HTTPS domain (no login proxy). If running inside a private preview URL, Telegram works immediately via Live Polling Mode; for Viber, deploy or configure a public HTTPS domain in General Settings.'}
+              </p>
             </div>
 
-            {/* Individual Bot Permissions */}
+            {/* Individual Bot / Page Permissions */}
             <div className="space-y-3 border-t border-white/10 pt-5">
               <h3 className="text-sm font-semibold text-[#FDE68A]">
-                Individual Bot Permissions
+                {activeBot.platform === 'facebook' ? 'Page Messaging Permissions' : 'Individual Bot Permissions'}
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 {(
                   [
                     ['allowBroadcast', 'Allow Broadcast Campaigns'],
-                    ['allowFlows', 'Allow Flow Automation Triggers'],
+                    [
+                      'allowFlows',
+                      activeBot.platform === 'facebook'
+                        ? 'Enable Flow Auto-Replies (OFF = Manual Only)'
+                        : 'Allow Flow Automation Triggers',
+                    ],
                     ['allowMedia', 'Allow Outgoing Images, Audio & Files'],
                     ['autoCreateCustomer', 'Auto-Register New Customers'],
                   ] as const
                 ).map(([key, label]) => {
-                  const enabled = activeBot.permissions?.[key] !== false;
+                  const enabled =
+                    key === 'allowFlows' && activeBot.platform === 'facebook'
+                      ? activeBot.permissions?.allowFlows === true
+                      : activeBot.permissions?.[key] !== false;
                   return (
                     <label
                       key={key}

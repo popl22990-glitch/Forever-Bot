@@ -16,12 +16,7 @@ async function startServer() {
 
   function hasActiveWsClient(ownerUid: string): boolean {
     for (const [client, meta] of authenticatedClients.entries()) {
-      if (
-        client.readyState === WebSocket.OPEN &&
-        (meta.uid === ownerUid ||
-          ownerUid === 'forever_bot_workspace' ||
-          meta.email === 'ultraspin168@gmail.com')
-      ) {
+      if (client.readyState === WebSocket.OPEN && meta.uid === ownerUid) {
         return true;
       }
     }
@@ -31,12 +26,7 @@ async function startServer() {
   function broadcastToClients(ownerUid: string, event: Record<string, unknown>) {
     const payload = JSON.stringify(event);
     for (const [client, meta] of authenticatedClients.entries()) {
-      if (
-        client.readyState === WebSocket.OPEN &&
-        (meta.uid === ownerUid ||
-          ownerUid === 'forever_bot_workspace' ||
-          meta.email === 'ultraspin168@gmail.com')
-      ) {
+      if (client.readyState === WebSocket.OPEN && meta.uid === ownerUid) {
         client.send(payload);
       }
     }
@@ -57,14 +47,13 @@ async function startServer() {
     try {
       const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
       const token = url.searchParams.get('token');
-      if (token) {
-        const decoded = await verifyBearerToken(token);
-        authenticatedClients.set(ws, { uid: decoded.uid, email: decoded.email });
-        ws.send(JSON.stringify({ type: 'ws:connected', uid: decoded.uid }));
-      } else {
-        authenticatedClients.set(ws, { uid: 'forever_bot_workspace' });
-        ws.send(JSON.stringify({ type: 'ws:connected', uid: 'forever_bot_workspace' }));
+      if (!token) {
+        ws.close(4001, 'Authentication required');
+        return;
       }
+      const decoded = await verifyBearerToken(token);
+      authenticatedClients.set(ws, { uid: decoded.uid, email: decoded.email });
+      ws.send(JSON.stringify({ type: 'ws:connected', uid: decoded.uid }));
 
       ws.on('close', () => {
         authenticatedClients.delete(ws);
@@ -88,6 +77,9 @@ async function startServer() {
           entry.bot.syncMode === 'polling' &&
           entry.plainToken
         ) {
+          if (!runtimeVault.acquirePollLock(entry.bot.id, 8000)) {
+            continue;
+          }
           try {
             const offset = entry.lastTelegramUpdateId
               ? entry.lastTelegramUpdateId + 1
@@ -105,6 +97,8 @@ async function startServer() {
             if (!msg.includes('terminated by other getUpdates')) {
               console.warn(`Telegram polling notice (${entry.bot.name}): ${msg}`);
             }
+          } finally {
+            runtimeVault.releasePollLock(entry.bot.id);
           }
         }
       }

@@ -1,18 +1,36 @@
 import { getServerFirebaseConfig } from './firebaseConfig.ts';
-import type { WorkspaceIdentity } from './firebaseAuthMiddleware.ts';
+import {
+  verifyFirebaseJwtWithGoogleCerts,
+  type WorkspaceIdentity,
+} from './firebaseAuthMiddleware.ts';
 
 export async function verifyBearerToken(token: string): Promise<WorkspaceIdentity> {
-  const [{ initializeApp, getApps }, { getAuth }] = await Promise.all([
-    import('firebase-admin/app'),
-    import('firebase-admin/auth'),
-  ]);
-  if (!getApps().length) {
-    const firebaseConfig = getServerFirebaseConfig();
-    initializeApp({ projectId: firebaseConfig.projectId });
+  try {
+    const [{ initializeApp, getApps }, { getAuth }] = await Promise.all([
+      import('firebase-admin/app'),
+      import('firebase-admin/auth'),
+    ]);
+    if (!getApps().length) {
+      const firebaseConfig = getServerFirebaseConfig();
+      initializeApp({ projectId: firebaseConfig.projectId });
+    }
+    const decoded = await getAuth().verifyIdToken(token);
+    if (!decoded.email_verified) {
+      throw new Error('Verified Google email is required.');
+    }
+    return {
+      uid: decoded.uid,
+      email: decoded.email,
+      iat: decoded.iat,
+      authTime: decoded.auth_time,
+    };
+  } catch (adminErr) {
+    // Only fall back to cryptographic Google x509 cert verification if firebase-admin had an init/env issue,
+    // never bypassing signature checks.
+    const msg = adminErr instanceof Error ? adminErr.message : '';
+    if (msg.includes('Verified Google email')) {
+      throw adminErr;
+    }
+    return verifyFirebaseJwtWithGoogleCerts(token);
   }
-  const decoded = await getAuth().verifyIdToken(token);
-  if (!decoded.email_verified) {
-    throw new Error('Administrator email must be verified.');
-  }
-  return { uid: decoded.uid, email: decoded.email };
 }

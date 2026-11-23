@@ -12,9 +12,11 @@ import {
   AlertCircle,
   MessageSquare,
   ChevronUp,
+  Lock,
+  RefreshCw,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { authFetch, parseApiJson } from '../lib/apiClient';
+import { authFetch, parseApiJson, resolveApiUrl } from '../lib/apiClient';
 import type { MessageRecord, MessageType, Platform } from '../types';
 
 interface InboxPageProps {
@@ -28,6 +30,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
     bots,
     customers,
     messages,
+    subscriptionStatus,
+    pricingConfig,
+    syncMessagesNow,
     renameCustomer,
     markCustomerRead,
     saveMessage,
@@ -59,6 +64,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
     fileSize: number;
   } | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadTargetTypeRef = useRef<MessageType>('image');
@@ -132,6 +138,10 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
   };
 
   const triggerFilePicker = (type: MessageType) => {
+    if (!subscriptionStatus.active) {
+      setSendError(subscriptionStatus.reason);
+      return;
+    }
     uploadTargetTypeRef.current = type;
     if (fileInputRef.current) {
       fileInputRef.current.accept =
@@ -187,6 +197,10 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCustomer || !activeBot) return;
+    if (!subscriptionStatus.active) {
+      setSendError(subscriptionStatus.reason);
+      return;
+    }
     if (!replyText.trim() && !pendingAttachment) return;
 
     if (activeBot.status !== 'connected') {
@@ -256,7 +270,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
       if (!json.ok) {
         setSendError(json.error || 'Message failed to deliver.');
         await logError(
-          activeBot.platform === 'viber' ? 'viber_api' : 'telegram_api',
+          activeBot.platform === 'viber'
+            ? 'viber_api'
+            : activeBot.platform === 'facebook'
+            ? 'facebook_api'
+            : 'telegram_api',
           `Failed reply to ${activeCustomer.displayName}`,
           json.error || '',
           activeBot.id
@@ -282,31 +300,56 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
         }`}
       >
         <div className="p-4 border-b border-white/10 space-y-3">
-          <div className="relative">
-            <Search className="w-4 h-4 text-[#9C8B86] absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search customer name or ID..."
-              className="w-full rounded-lg border border-white/10 bg-[#0B0608] pl-9 pr-3 py-2 text-xs text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
-            />
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-[#9C8B86] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search customer name or ID..."
+                className="w-full rounded-lg border border-white/10 bg-[#0B0608] pl-9 pr-3 py-2 text-xs text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={async () => {
+                setSyncing(true);
+                try {
+                  await syncMessagesNow();
+                } finally {
+                  setSyncing(false);
+                }
+              }}
+              title="Sync customer messages"
+              aria-label="Sync customer messages"
+              className="p-2 rounded-lg border border-white/10 bg-[#0B0608] text-[#FDE68A] hover:border-[#D4AF37]/50 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0608] border border-white/10">
-              {(['all', 'viber', 'telegram'] as const).map((plat) => (
+              {(['all', 'viber', 'telegram', 'facebook'] as const).map((plat) => (
                 <button
                   key={plat}
                   type="button"
                   onClick={() => setPlatformFilter(plat)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-1 rounded-md text-xs font-medium transition cursor-pointer whitespace-nowrap ${
                     platformFilter === plat
                       ? 'bg-gradient-to-r from-[#991B1B] to-[#B45309] text-white'
                       : 'text-[#B8A8A3] hover:text-white'
                   }`}
                 >
-                  {plat === 'all' ? 'All' : plat === 'viber' ? 'Viber' : 'Telegram'}
+                  {plat === 'all'
+                    ? 'All'
+                    : plat === 'viber'
+                    ? 'Viber'
+                    : plat === 'facebook'
+                    ? 'Facebook'
+                    : 'Telegram'}
                 </button>
               ))}
             </div>
@@ -316,7 +359,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
               onChange={(e) => setBotFilter(e.target.value)}
               className="flex-1 min-w-0 rounded-lg border border-white/10 bg-[#0B0608] px-2.5 py-1.5 text-xs text-[#FAF7F2] focus:border-[#D4AF37] focus:outline-none"
             >
-              <option value="all">All Bots</option>
+              <option value="all">All Channels</option>
               {bots.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}
@@ -332,7 +375,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
               <MessageSquare className="w-7 h-7 text-[#D4AF37]/50 mx-auto" />
               <p className="text-xs font-medium text-[#FAF7F2]">No conversations yet</p>
               <p className="text-xs text-[#9C8B86]">
-                Real Viber and Telegram messages sent to your connected bots will appear here automatically.
+                Real Viber, Telegram, and Facebook Page Messenger conversations appear here once customers message your connected channels.
               </p>
             </div>
           ) : (
@@ -368,7 +411,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                         {c.displayName}
                       </p>
                       <p className="text-[11px] text-[#9C8B86] truncate">
-                        {c.platform === 'viber' ? 'Viber' : 'Telegram'} · {bot?.name || c.botId}
+                        {c.platform === 'viber'
+                          ? 'Viber'
+                          : c.platform === 'facebook'
+                          ? 'Facebook'
+                          : 'Telegram'}{' '}
+                        · {bot?.name || c.botId}
                       </p>
                       <p className="text-xs text-[#C7B7B2] truncate mt-1">
                         {c.lastMessageText || 'No messages'}
@@ -410,7 +458,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
               Select a Customer Conversation
             </h3>
             <p className="text-xs text-[#9C8B86] max-w-sm">
-              Choose a conversation from the left directory to view full message history, edit display names, and send real Viber or Telegram replies.
+              Choose a conversation from the left directory to view full message history, edit display names, and send real Viber, Telegram, or Facebook Messenger replies.
             </p>
           </div>
         ) : (
@@ -485,7 +533,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                   )}
 
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#9C8B86] mt-0.5">
-                    <span>{activeCustomer.platform === 'viber' ? 'Viber' : 'Telegram'}</span>
+                    <span>
+                      {activeCustomer.platform === 'viber'
+                        ? 'Viber'
+                        : activeCustomer.platform === 'facebook'
+                        ? 'Facebook Page'
+                        : 'Telegram'}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span>{activeBot?.name || activeCustomer.botId}</span>
                     <span aria-hidden="true">·</span>
@@ -502,7 +556,24 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                 </div>
               </div>
 
-              <div className="text-right text-xs text-[#9C8B86] tabular-nums">
+              <div className="text-right text-xs text-[#9C8B86] tabular-nums space-y-0.5">
+                {activeCustomer.platform === 'facebook' && (() => {
+                  const ms = activeCustomer.lastIncomingAt ? Date.parse(activeCustomer.lastIncomingAt) : NaN;
+                  const diff = Number.isFinite(ms) ? Date.now() - ms : Infinity;
+                  const within24h = diff >= 0 && diff <= 24 * 60 * 60 * 1000;
+                  const hrsLeft = within24h ? Math.max(1, Math.ceil((24 * 60 * 60 * 1000 - diff) / 3600_000)) : 0;
+                  return (
+                    <p
+                      className={`text-[11px] font-medium ${
+                        within24h ? 'text-emerald-400' : 'text-amber-300'
+                      }`}
+                    >
+                      {within24h
+                        ? `Meta 24h Window Active (${hrsLeft}h left)`
+                        : 'Meta 24h Reply Window Closed'}
+                    </p>
+                  );
+                })()}
                 {activeCustomer.username && (
                   <p className="text-[#FDE68A] font-mono">{activeCustomer.username}</p>
                 )}
@@ -546,13 +617,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     >
                       {m.messageType === 'image' && m.mediaUrl && (
                         <a
-                          href={m.mediaUrl}
+                          href={resolveApiUrl(m.mediaUrl)}
                           target="_blank"
                           rel="noreferrer"
                           className="block overflow-hidden rounded-lg border border-white/10"
                         >
                           <img
-                            src={m.mediaUrl}
+                            src={resolveApiUrl(m.mediaUrl)}
                             alt={m.fileName || 'Attachment'}
                             referrerPolicy="no-referrer"
                             className="max-h-64 w-auto object-contain"
@@ -561,12 +632,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                       )}
 
                       {m.messageType === 'audio' && m.mediaUrl && (
-                        <audio controls src={m.mediaUrl} className="max-w-full h-9" />
+                        <audio controls src={resolveApiUrl(m.mediaUrl)} className="max-w-full h-9" />
                       )}
 
                       {m.messageType === 'file' && m.mediaUrl && (
                         <a
-                          href={m.mediaUrl}
+                          href={resolveApiUrl(m.mediaUrl)}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-2 text-xs text-[#FDE68A] underline"
@@ -617,6 +688,37 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
               onSubmit={handleSendReply}
               className="p-4 border-t border-white/10 bg-[#140A0D] space-y-3"
             >
+              {!subscriptionStatus.active && (
+                <div className="rounded-xl border border-red-500/40 bg-red-950/40 px-3.5 py-2.5 text-xs text-red-100 space-y-1.5">
+                  <div className="flex items-center gap-2 font-semibold text-[#FDE68A]">
+                    <Lock className="w-4 h-4 shrink-0 text-red-300" />
+                    <span>Bot Reply Locked — Subscription Expired / Pending</span>
+                  </div>
+                  <p className="text-red-200/90 leading-relaxed">{subscriptionStatus.reason}</p>
+                  <p className="text-[11px] text-[#FDE68A]/90">
+                    {pricingConfig.contactText}
+                    {pricingConfig.plans.length > 0 &&
+                      ` (${pricingConfig.plans
+                        .map((p) => `${p.name}: ${p.priceText}`)
+                        .join(' · ')})`}
+                  </p>
+                </div>
+              )}
+
+              {activeCustomer.platform === 'facebook' && (() => {
+                const ms = activeCustomer.lastIncomingAt ? Date.parse(activeCustomer.lastIncomingAt) : NaN;
+                const within24h = Number.isFinite(ms) && (Date.now() - ms) <= 24 * 60 * 60 * 1000 && ms <= Date.now();
+                if (within24h) return null;
+                return (
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-950/30 px-3 py-2 text-xs text-amber-200 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+                    <span>
+                      Meta Messenger 24-hour standard reply window has closed since this customer&apos;s last incoming message. Meta Graph API may reject standard replies until they message again.
+                    </span>
+                  </div>
+                );
+              })()}
+
               {sendError && (
                 <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -650,28 +752,28 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    disabled={uploading}
+                    disabled={!subscriptionStatus.active || uploading}
                     onClick={() => triggerFilePicker('image')}
                     title="Attach image"
-                    className="p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-50"
+                    className="p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <ImageIcon className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
-                    disabled={uploading}
+                    disabled={!subscriptionStatus.active || uploading}
                     onClick={() => triggerFilePicker('audio')}
                     title="Attach audio"
-                    className="p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-50"
+                    className="p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Music className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
-                    disabled={uploading}
+                    disabled={!subscriptionStatus.active || uploading}
                     onClick={() => triggerFilePicker('file')}
                     title="Attach file"
-                    className="p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-50"
+                    className="p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Paperclip className="w-4 h-4" />
                   </button>
@@ -679,6 +781,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
 
                 <textarea
                   rows={1}
+                  disabled={!subscriptionStatus.active}
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
                   onKeyDown={(e) => {
@@ -688,17 +791,24 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     }
                   }}
                   placeholder={
-                    uploading
+                    !subscriptionStatus.active
+                      ? 'သက်တမ်းရက်ပြည့်သွားပါသဖြင့် စာပြန်၍မရတော့ပါ...'
+                      : uploading
                       ? 'Uploading attachment...'
                       : `Reply to ${activeCustomer.displayName} via ${activeCustomer.platform}...`
                   }
-                  className="flex-1 resize-none rounded-lg border border-white/10 bg-[#0B0608] px-3.5 py-2.5 text-sm text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
+                  className="flex-1 resize-none rounded-lg border border-white/10 bg-[#0B0608] px-3.5 py-2.5 text-sm text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none disabled:opacity-50"
                 />
 
                 <button
                   type="submit"
-                  disabled={sending || uploading || (!replyText.trim() && !pendingAttachment)}
-                  className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2.5 text-sm font-semibold text-white hover:brightness-110 transition disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+                  disabled={
+                    !subscriptionStatus.active ||
+                    sending ||
+                    uploading ||
+                    (!replyText.trim() && !pendingAttachment)
+                  }
+                  className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2.5 text-sm font-semibold text-white hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   <Send className="w-4 h-4" />
                   <span>{sending ? 'Sending' : 'Send'}</span>

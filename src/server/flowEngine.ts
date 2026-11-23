@@ -1,5 +1,6 @@
 import type { BotRecord, FlowNode, FlowRecord, MessageType } from '../types.ts';
 import { sendTelegramMessage, sendViberMessage } from './botApis.ts';
+import { sendFacebookMessage } from './facebookApi.ts';
 
 export interface FlowExecutionStepLog {
   nodeId: string;
@@ -180,6 +181,12 @@ export async function executeFlow(
         const res =
           ctx.bot.platform === 'telegram'
             ? await sendTelegramMessage(ctx.plainToken, ctx.platformUserId, {
+                messageType,
+                text,
+                mediaUrl,
+              })
+            : ctx.bot.platform === 'facebook'
+            ? await sendFacebookMessage(ctx.bot.botPlatformId || '', ctx.plainToken, ctx.platformUserId, {
                 messageType,
                 text,
                 mediaUrl,
