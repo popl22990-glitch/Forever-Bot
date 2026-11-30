@@ -29,6 +29,7 @@ import {
   KeyRound,
   LogOut,
   ShieldAlert,
+  Bell,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { SecureAssetImage } from '../components/SecureAssetImage';
@@ -66,6 +67,7 @@ type AdminTab =
   | 'contacts'
   | 'bot_health'
   | 'security'
+  | 'telegram_alerts'
   | 'maintenance';
 
 const ADMIN_TABS: Array<{
@@ -80,6 +82,7 @@ const ADMIN_TABS: Array<{
   { id: 'contacts', label: 'Contacts', icon: PhoneCall },
   { id: 'bot_health', label: 'Bot Health', icon: Activity },
   { id: 'security', label: 'Security Center', icon: Lock },
+  { id: 'telegram_alerts', label: 'TG Owner Alerts', icon: Bell },
   { id: 'maintenance', label: 'Maintenance', icon: Wrench },
 ];
 
@@ -150,6 +153,10 @@ export const AdminPanelPage: React.FC = () => {
     runAllBotsHealthCheck,
     refreshAdminSecurityData,
     revokeUserSession,
+    adminTelegramNotifications,
+    refreshAdminTelegramNotifications,
+    setGlobalTelegramNotifyEnabled,
+    setUserTelegramNotifyAllowed,
     updateUserSubscription,
     preassignUserByEmail,
     deletePreassignedUser,
@@ -228,6 +235,12 @@ export const AdminPanelPage: React.FC = () => {
     ...maintenanceConfig,
   }));
   const [maintUploading, setMaintUploading] = useState<'logo' | 'bg' | null>(null);
+
+  // Telegram Owner Notification control tab state
+  const [tgNotifyFilter, setTgNotifyFilter] = useState<'all' | 'using' | 'linked' | 'blocked'>(
+    'all'
+  );
+  const [tgNotifySearch, setTgNotifySearch] = useState('');
 
   useEffect(() => {
     setMaintDraft({ ...DEFAULT_MAINTENANCE_CONFIG, ...maintenanceConfig });
@@ -313,6 +326,24 @@ export const AdminPanelPage: React.FC = () => {
       );
     });
   }, [securityEvents, securityTypeFilter, securitySearch]);
+
+  const filteredTgNotifyUsers = useMemo(() => {
+    const list = adminTelegramNotifications?.users || [];
+    const q = tgNotifySearch.trim().toLowerCase();
+    return list.filter((u) => {
+      if (tgNotifyFilter === 'using' && !u.isUsing) return false;
+      if (tgNotifyFilter === 'linked' && !u.isLinked) return false;
+      if (tgNotifyFilter === 'blocked' && u.allowedByAdmin) return false;
+      if (!q) return true;
+      return (
+        u.email.toLowerCase().includes(q) ||
+        (u.displayName || '').toLowerCase().includes(q) ||
+        (u.telegramUsername || '').toLowerCase().includes(q) ||
+        (u.telegramChatId || '').toLowerCase().includes(q) ||
+        (u.deliveryBotName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [adminTelegramNotifications, tgNotifyFilter, tgNotifySearch]);
 
   // --- User Actions ---
   const handleQuickAddDays = async (u: UserProfileRecord, days: number) => {
@@ -879,6 +910,7 @@ export const AdminPanelPage: React.FC = () => {
                   setTab(t.id);
                   if (t.id === 'bot_health') void refreshAdminBots();
                   if (t.id === 'security') void refreshAdminSecurityData();
+                  if (t.id === 'telegram_alerts') void refreshAdminTelegramNotifications();
                 }}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
                   active
@@ -2729,6 +2761,286 @@ export const AdminPanelPage: React.FC = () => {
               <span className="text-[11px] text-[#9C8B86]">Updates as you type</span>
             </div>
             <MaintenanceView config={maintDraft} previewMode />
+          </div>
+        </div>
+      )}
+
+      {/* TAB 9: TELEGRAM OWNER NOTIFICATION ACCESS & USAGE CONTROL */}
+      {tab === 'telegram_alerts' && (
+        <div className="space-y-6">
+          {/* Global Master Switch Card */}
+          <div className="rounded-2xl border border-[#D4AF37]/30 bg-[#140A0D] p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1 max-w-2xl">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-semibold text-[#FAF7F2]">
+                  Telegram Owner Notification Master Control
+                </span>
+                <span
+                  className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                    adminTelegramNotifications?.globalEnabled !== false
+                      ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300'
+                      : 'border-rose-500/40 bg-rose-950/50 text-rose-300'
+                  }`}
+                >
+                  {adminTelegramNotifications?.globalEnabled !== false
+                    ? 'Active Globally'
+                    : 'Paused Globally'}
+                </span>
+              </div>
+              <p className="text-xs text-[#9C8B86] leading-relaxed">
+                Telegram Owner ထံ စာရောက်သည့် Function ကို တစ်ကမ္ဘာလုံး အတိုင်းအတာဖြင့် ခွင့်ပြု /
+                ပိတ်ထားနိုင်သည် — ဘယ် User တွေ သုံးနေလဲ ကြည့်နိုင်ပြီး User တစ်ဦးချင်းစီကိုလည်း ခွင့်ပြုမယ် /
+                ပိတ်မယ် ထိန်းချုပ်နိုင်ပါသည်။ (Customer စာသားနှင့် Privacy Data များ လုံးဝမပါဝင်ပါ)
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  await refreshAdminTelegramNotifications();
+                  setBusy(false);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#0B0608] px-3.5 py-2 text-xs font-medium text-[#C7B7B2] hover:text-white cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  const next = adminTelegramNotifications?.globalEnabled === false;
+                  setBusy(true);
+                  setFeedback(null);
+                  try {
+                    await setGlobalTelegramNotifyEnabled(next);
+                    setFeedback({
+                      type: 'ok',
+                      text: next
+                        ? 'Telegram Owner Notification enabled globally for allowed users.'
+                        : 'Telegram Owner Notification paused globally across all users.',
+                    });
+                  } catch (err) {
+                    setFeedback({
+                      type: 'err',
+                      text:
+                        err instanceof Error
+                          ? err.message
+                          : 'Failed to update global Telegram Owner Notification setting.',
+                    });
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer transition ${
+                  adminTelegramNotifications?.globalEnabled !== false
+                    ? 'border border-rose-500/40 bg-rose-950/45 text-rose-200 hover:bg-rose-900/50'
+                    : 'bg-gradient-to-r from-emerald-700 to-emerald-500 text-white hover:brightness-110'
+                }`}
+              >
+                <Power className="w-3.5 h-3.5" />
+                <span>
+                  {adminTelegramNotifications?.globalEnabled !== false
+                    ? 'Pause Globally (ပိတ်မယ်)'
+                    : 'Allow Globally (ခွင့်ပြုမယ်)'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Summary KPI Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="rounded-2xl border border-white/10 bg-[#140A0D] p-4 space-y-1">
+              <p className="text-xs text-[#9C8B86]">Total Users</p>
+              <p className="font-display text-2xl font-bold text-[#FAF7F2] tabular-nums">
+                {adminTelegramNotifications?.summary.totalUsers ?? 0}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-emerald-500/25 bg-[#140A0D] p-4 space-y-1">
+              <p className="text-xs text-[#9C8B86]">Actively Using (ON)</p>
+              <p className="font-display text-2xl font-bold text-emerald-400 tabular-nums">
+                {adminTelegramNotifications?.summary.activelyUsing ?? 0}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-4 space-y-1">
+              <p className="text-xs text-[#9C8B86]">Linked Telegram Accounts</p>
+              <p className="font-display text-2xl font-bold text-[#FDE68A] tabular-nums">
+                {adminTelegramNotifications?.summary.linkedCount ?? 0}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-rose-500/25 bg-[#140A0D] p-4 space-y-1">
+              <p className="text-xs text-[#9C8B86]">Blocked by Admin</p>
+              <p className="font-display text-2xl font-bold text-rose-400 tabular-nums">
+                {adminTelegramNotifications?.summary.blockedCount ?? 0}
+              </p>
+            </div>
+          </div>
+
+          {/* Search & Filters + User List */}
+          <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'All Users' },
+                    { id: 'using', label: 'Actively Using' },
+                    { id: 'linked', label: 'Linked' },
+                    { id: 'blocked', label: 'Blocked by Admin' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setTgNotifyFilter(f.id)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer transition ${
+                      tgNotifyFilter === f.id
+                        ? 'bg-[#D4AF37]/20 text-[#FDE68A] border border-[#D4AF37]/40'
+                        : 'bg-[#0B0608] text-[#9C8B86] border border-white/10 hover:text-white'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full sm:w-72">
+                <Search className="w-3.5 h-3.5 text-[#9C8B86] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={tgNotifySearch}
+                  onChange={(e) => setTgNotifySearch(e.target.value)}
+                  placeholder="Search email, Chat ID, @handle..."
+                  className="w-full rounded-xl border border-white/15 bg-[#0B0608] pl-9 pr-3 py-2 text-xs text-white placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {filteredTgNotifyUsers.length === 0 ? (
+              <p className="text-xs text-[#9C8B86] py-8 text-center">
+                No matching users found for Telegram Owner Notification status.
+              </p>
+            ) : (
+              <div className="divide-y divide-white/10">
+                {filteredTgNotifyUsers.map((u) => (
+                  <div
+                    key={u.uid}
+                    className="py-4 flex flex-wrap items-center justify-between gap-4 text-xs"
+                  >
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-[#FAF7F2] truncate">{u.email}</span>
+                        {u.planName && (
+                          <span className="rounded border border-white/15 bg-[#0B0608] px-2 py-0.5 text-[10px] text-[#C7B7B2]">
+                            {u.planName}
+                          </span>
+                        )}
+                        {u.isUsing ? (
+                          <span className="rounded border border-emerald-500/40 bg-emerald-950/50 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                            Using Now (ON)
+                          </span>
+                        ) : u.isLinked ? (
+                          <span className="rounded border border-amber-500/40 bg-amber-950/50 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                            Linked (OFF)
+                          </span>
+                        ) : (
+                          <span className="rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-[#9C8B86]">
+                            Not Linked
+                          </span>
+                        )}
+                        {!u.allowedByAdmin && (
+                          <span className="rounded border border-rose-500/40 bg-rose-950/60 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+                            Disabled by Admin
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9C8B86]">
+                        <span>
+                          Target:{' '}
+                          <span className="font-mono text-[#E5D5CF]">
+                            {u.telegramChatId || '—'}
+                          </span>
+                          {u.telegramUsername ? ` (${u.telegramUsername})` : ''}
+                        </span>
+                        <span>
+                          Delivery Bot:{' '}
+                          <span className="text-[#FDE68A]">
+                            {u.deliveryBotName || 'Auto / None'}
+                          </span>
+                        </span>
+                        <span className="tabular-nums">
+                          Connected TG Bots: <strong className="text-[#FAF7F2]">{u.connectedTelegramBots}</strong>
+                        </span>
+                        <span className="tabular-nums">
+                          Sent Alerts: <strong className="text-[#FAF7F2]">{u.sentCount}</strong>
+                          {u.lastSentAt
+                            ? ` · Last: ${new Date(u.lastSentAt).toLocaleString()}`
+                            : ''}
+                        </span>
+                      </div>
+
+                      {u.lastError && (
+                        <p className="text-[11px] text-rose-300 truncate">
+                          Last Delivery Error: {u.lastError}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="shrink-0">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          setFeedback(null);
+                          const nextAllowed = !u.allowedByAdmin;
+                          try {
+                            await setUserTelegramNotifyAllowed(u.uid, nextAllowed);
+                            setFeedback({
+                              type: 'ok',
+                              text: nextAllowed
+                                ? `Allowed Telegram Owner Notification for ${u.email}.`
+                                : `Disabled Telegram Owner Notification for ${u.email}.`,
+                            });
+                          } catch (err) {
+                            setFeedback({
+                              type: 'err',
+                              text:
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Failed to update user permission.',
+                            });
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer transition disabled:opacity-50 ${
+                          u.allowedByAdmin
+                            ? 'border border-rose-500/40 bg-rose-950/40 text-rose-200 hover:bg-rose-900/50'
+                            : 'border border-emerald-500/40 bg-emerald-950/40 text-emerald-200 hover:bg-emerald-900/50'
+                        }`}
+                      >
+                        {u.allowedByAdmin ? (
+                          <>
+                            <Ban className="w-3.5 h-3.5" />
+                            <span>Disable (ပိတ်မယ်)</span>
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Allow (ခွင့်ပြုမယ်)</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

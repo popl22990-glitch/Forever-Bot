@@ -33,6 +33,7 @@
         "maxTelegramBots": { "type": "integer" },
         "maxFacebookPages": { "type": "integer" },
         "lastPaymentStatus": { "type": "string", "enum": ["none", "pending", "approved", "rejected"] },
+        "telegramNotifyAllowed": { "type": "boolean" },
         "sessionRevokedAfter": { "type": "string", "maxLength": 64 },
         "note": { "type": "string", "maxLength": 500 },
         "lastLoginAt": { "type": "string", "maxLength": 64 },
@@ -105,6 +106,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "enabled", "mainCaption", "buttonColor", "buttonAction", "backgroundColor", "textColor", "updatedAt"]
+    },
+    "NotificationPolicy": {
+      "title": "NotificationPolicy",
+      "description": "Admin-managed global policy controlling Telegram owner notifications.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "telegramOwnerNotificationsEnabled": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 254 },
+        "updatedAtIso": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "telegramOwnerNotificationsEnabled", "updatedAt"]
     },
     "BankAccount": {
       "title": "BankAccount",
@@ -226,7 +240,7 @@
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "actorEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
         "action": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "targetType": { "type": "string", "enum": ["user", "payment", "bank", "subscription", "contact", "bot_health", "security", "maintenance", "system"] },
+        "targetType": { "type": "string", "enum": ["user", "payment", "bank", "subscription", "contact", "bot_health", "security", "maintenance", "notification_policy", "system"] },
         "targetId": { "type": "string", "maxLength": 128 },
         "summary": { "type": "string", "minLength": 1, "maxLength": 600 },
         "createdAtIso": { "type": "string", "maxLength": 64 },
@@ -470,7 +484,7 @@
     },
     "/platform_config/{configId}": {
       "schema": { "$ref": "#/entities/PricingConfig" },
-      "description": "Public pricing plans (pricing) and website maintenance config (maintenance)."
+      "description": "Public pricing plans (pricing), maintenance config (maintenance), and admin notification policies (notifications)."
     },
     "/bank_accounts/{bankId}": {
       "schema": { "$ref": "#/entities/BankAccount" },

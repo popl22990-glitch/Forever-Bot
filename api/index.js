@@ -191,7 +191,7 @@ var init_firebaseAuthMiddleware = __esm({
 // src/server/createApp.ts
 init_firebaseAuthMiddleware();
 import express from "express";
-import fs4 from "fs";
+import fs5 from "fs";
 import os2 from "os";
 import path4 from "path";
 import crypto5 from "crypto";
@@ -208,16 +208,27 @@ var IS_SERVERLESS = Boolean(
 );
 var DATA_DIR = IS_SERVERLESS ? path2.join(os.tmpdir(), "forever-bot-data") : path2.resolve(process.cwd(), ".data");
 var VAULT_FILE = path2.join(DATA_DIR, "runtime-vault.json");
-function getEncryptionSecret() {
+function getFallbackStaticSecret() {
   const firebaseConfig2 = getServerFirebaseConfig();
-  return process.env.TOKEN_ENCRYPTION_SECRET || process.env.GEMINI_API_KEY || `${firebaseConfig2.apiKey}:${firebaseConfig2.projectId}:forever-bot-vault-v1`;
+  return `${firebaseConfig2.apiKey}:${firebaseConfig2.projectId}:forever-bot-vault-v1`;
 }
-function getEncryptionKey() {
-  return crypto2.createHash("sha256").update(getEncryptionSecret()).digest();
+function getEncryptionSecret() {
+  return process.env.TOKEN_ENCRYPTION_SECRET || getFallbackStaticSecret();
+}
+function getKeyForSecret(secret) {
+  return crypto2.createHash("sha256").update(secret).digest();
+}
+function getCandidateEncryptionSecrets() {
+  const candidates = [
+    getEncryptionSecret(),
+    process.env.GEMINI_API_KEY || "",
+    getFallbackStaticSecret()
+  ].filter((s) => Boolean(s && s.trim()));
+  return Array.from(new Set(candidates));
 }
 function encryptToken(plainToken) {
   const iv = crypto2.randomBytes(12);
-  const key = getEncryptionKey();
+  const key = getKeyForSecret(getEncryptionSecret());
   const cipher = crypto2.createCipheriv("aes-256-gcm", key, iv);
   const encrypted = Buffer.concat([cipher.update(plainToken, "utf8"), cipher.final()]);
   const authTag = cipher.getAuthTag();
@@ -232,11 +243,19 @@ function decryptToken(encryptedPayload) {
   const iv = Buffer.from(ivHex, "hex");
   const authTag = Buffer.from(authTagHex, "hex");
   const encrypted = Buffer.from(dataHex, "hex");
-  const key = getEncryptionKey();
-  const decipher = crypto2.createDecipheriv("aes-256-gcm", key, iv);
-  decipher.setAuthTag(authTag);
-  const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
-  return decrypted.toString("utf8");
+  let lastErr;
+  for (const secret of getCandidateEncryptionSecrets()) {
+    try {
+      const key = getKeyForSecret(secret);
+      const decipher = crypto2.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(authTag);
+      const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+      return decrypted.toString("utf8");
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("Unable to decrypt token payload");
 }
 function maskToken(token) {
   const trimmed = token.trim();
@@ -260,6 +279,15 @@ var RuntimeVault = class {
     this.activeSessions = /* @__PURE__ */ new Map();
     this.securityEvents = [];
     this.adminAuditLogs = [];
+    this.notificationConfigs = /* @__PURE__ */ new Map();
+    this.fcmDevices = /* @__PURE__ */ new Map();
+    this.knownViberSubscribers = /* @__PURE__ */ new Map();
+    this.ownerBaseUrls = /* @__PURE__ */ new Map();
+    this.notifiedMessageKeys = /* @__PURE__ */ new Set();
+    this.notificationLinkCodes = /* @__PURE__ */ new Map();
+    this.telegramOwnerNotifyGlobalEnabled = true;
+    this.userTelegramNotifyOverrides = /* @__PURE__ */ new Map();
+    this.telegramNotifyStats = /* @__PURE__ */ new Map();
     this.loadFromDisk();
   }
   ensureDir() {
@@ -324,6 +352,51 @@ var RuntimeVault = class {
         if (Array.isArray(parsed.adminAuditLogs)) {
           this.adminAuditLogs = parsed.adminAuditLogs.slice(-500);
         }
+        if (parsed.notificationConfigs) {
+          for (const [uid, cfg] of Object.entries(parsed.notificationConfigs)) {
+            this.notificationConfigs.set(uid, cfg);
+          }
+        }
+        if (parsed.fcmDevices) {
+          for (const [did, dev] of Object.entries(parsed.fcmDevices)) {
+            this.fcmDevices.set(did, dev);
+          }
+        }
+        if (parsed.knownViberSubscribers) {
+          for (const [uid, list] of Object.entries(parsed.knownViberSubscribers)) {
+            this.knownViberSubscribers.set(uid, Array.isArray(list) ? list : []);
+          }
+        }
+        if (parsed.ownerBaseUrls) {
+          for (const [uid, url] of Object.entries(parsed.ownerBaseUrls)) {
+            this.ownerBaseUrls.set(uid, url);
+          }
+        }
+        if (Array.isArray(parsed.notifiedMessageKeys)) {
+          for (const k of parsed.notifiedMessageKeys.slice(-2e3)) {
+            this.notifiedMessageKeys.add(k);
+          }
+        }
+        if (typeof parsed.telegramOwnerNotifyGlobalEnabled === "boolean") {
+          this.telegramOwnerNotifyGlobalEnabled = parsed.telegramOwnerNotifyGlobalEnabled;
+        }
+        if (parsed.userTelegramNotifyOverrides) {
+          for (const [uid, allowed] of Object.entries(parsed.userTelegramNotifyOverrides)) {
+            this.userTelegramNotifyOverrides.set(uid, allowed !== false);
+          }
+        }
+        if (parsed.telegramNotifyStats) {
+          for (const [uid, stat] of Object.entries(parsed.telegramNotifyStats)) {
+            if (stat && typeof stat === "object") {
+              this.telegramNotifyStats.set(uid, {
+                sentCount: Number(stat.sentCount) || 0,
+                lastSentAt: stat.lastSentAt || void 0,
+                lastError: stat.lastError || void 0,
+                lastBotName: stat.lastBotName || void 0
+              });
+            }
+          }
+        }
       }
     } catch (err) {
       console.error("Failed to load runtime vault from disk:", err);
@@ -344,7 +417,15 @@ var RuntimeVault = class {
         userSessionCutoffs: Object.fromEntries(this.userSessionCutoffs.entries()),
         activeSessions: Object.fromEntries(this.activeSessions.entries()),
         securityEvents: this.securityEvents.slice(-500),
-        adminAuditLogs: this.adminAuditLogs.slice(-500)
+        adminAuditLogs: this.adminAuditLogs.slice(-500),
+        notificationConfigs: Object.fromEntries(this.notificationConfigs.entries()),
+        fcmDevices: Object.fromEntries(this.fcmDevices.entries()),
+        knownViberSubscribers: Object.fromEntries(this.knownViberSubscribers.entries()),
+        ownerBaseUrls: Object.fromEntries(this.ownerBaseUrls.entries()),
+        notifiedMessageKeys: Array.from(this.notifiedMessageKeys).slice(-2e3),
+        telegramOwnerNotifyGlobalEnabled: this.telegramOwnerNotifyGlobalEnabled,
+        userTelegramNotifyOverrides: Object.fromEntries(this.userTelegramNotifyOverrides.entries()),
+        telegramNotifyStats: Object.fromEntries(this.telegramNotifyStats.entries())
       };
       fs2.writeFileSync(VAULT_FILE, JSON.stringify(data, null, 2), "utf8");
     } catch (err) {
@@ -379,7 +460,16 @@ var RuntimeVault = class {
   }
   setUserProfile(profile) {
     if (!profile?.uid) return;
-    this.userProfiles.set(profile.uid, profile);
+    const prev = this.userProfiles.get(profile.uid);
+    const merged = {
+      ...prev,
+      ...profile,
+      telegramNotifyAllowed: typeof profile.telegramNotifyAllowed === "boolean" ? profile.telegramNotifyAllowed : prev?.telegramNotifyAllowed ?? this.userTelegramNotifyOverrides.get(profile.uid)
+    };
+    this.userProfiles.set(profile.uid, merged);
+    if (typeof merged.telegramNotifyAllowed === "boolean") {
+      this.userTelegramNotifyOverrides.set(profile.uid, merged.telegramNotifyAllowed);
+    }
     if (profile.sessionRevokedAfter) {
       const ms = Date.parse(profile.sessionRevokedAfter);
       if (Number.isFinite(ms)) {
@@ -480,7 +570,8 @@ var RuntimeVault = class {
     this.bots.set(bot.id, {
       bot,
       plainToken,
-      lastTelegramUpdateId: existing?.lastTelegramUpdateId
+      lastTelegramUpdateId: existing?.lastTelegramUpdateId,
+      updatedAtMs: Date.now()
     });
     this.saveToDisk();
   }
@@ -496,6 +587,22 @@ var RuntimeVault = class {
   deleteBot(botId) {
     this.bots.delete(botId);
     this.saveToDisk();
+  }
+  reconcileOwnerBots(ownerUid, activeBotIds, graceMs = 15e3) {
+    const activeSet = new Set(activeBotIds);
+    const now = Date.now();
+    let removed = 0;
+    for (const [id, entry] of this.bots.entries()) {
+      if (entry.bot.ownerUid !== ownerUid) continue;
+      if (activeSet.has(id)) continue;
+      if (entry.updatedAtMs && now - entry.updatedAtMs < graceMs) continue;
+      this.bots.delete(id);
+      removed += 1;
+    }
+    if (removed > 0) {
+      this.saveToDisk();
+    }
+    return removed;
   }
   setFacebookAccount(ownerUid, entry) {
     this.fbAccounts.set(ownerUid, entry);
@@ -606,6 +713,224 @@ var RuntimeVault = class {
   }
   cleanupBroadcast(broadcastId) {
     this.activeBroadcastControllers.delete(broadcastId);
+  }
+  getNotificationConfig(ownerUid) {
+    const existing = this.notificationConfigs.get(ownerUid);
+    if (existing) return existing;
+    return {
+      ownerUid,
+      telegramEnabled: false,
+      telegramChatId: "",
+      telegramBotId: "",
+      telegramUsername: "",
+      viberEnabled: false,
+      viberBotId: "",
+      viberUserId: "",
+      viberSubscribers: [],
+      fcmPushEnabled: false
+    };
+  }
+  setNotificationConfig(ownerUid, config) {
+    const clean = {
+      ownerUid,
+      telegramEnabled: Boolean(config.telegramEnabled),
+      telegramChatId: String(config.telegramChatId || "").trim().slice(0, 64),
+      telegramBotId: String(config.telegramBotId || "").trim().slice(0, 128),
+      telegramUsername: String(config.telegramUsername || "").trim().slice(0, 128),
+      viberEnabled: Boolean(config.viberEnabled),
+      viberBotId: String(config.viberBotId || "").trim().slice(0, 128),
+      viberUserId: String(config.viberUserId || "").trim().slice(0, 128),
+      viberSubscribers: Array.isArray(config.viberSubscribers) ? config.viberSubscribers.filter((s) => s && s.botId && s.subscriberId).slice(0, 30).map((s) => ({
+        botId: String(s.botId).slice(0, 128),
+        subscriberId: String(s.subscriberId).slice(0, 128),
+        label: String(s.label || "").slice(0, 120),
+        addedAtIso: s.addedAtIso || (/* @__PURE__ */ new Date()).toISOString()
+      })) : [],
+      fcmPushEnabled: Boolean(config.fcmPushEnabled),
+      updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.notificationConfigs.set(ownerUid, clean);
+    this.saveToDisk();
+    return clean;
+  }
+  setOwnerBaseUrl(ownerUid, baseUrl) {
+    const clean = String(baseUrl || "").trim().replace(/\/+$/, "");
+    if (!clean.startsWith("http")) return;
+    if (this.ownerBaseUrls.get(ownerUid) !== clean) {
+      this.ownerBaseUrls.set(ownerUid, clean);
+      this.saveToDisk();
+    }
+  }
+  getOwnerBaseUrl(ownerUid) {
+    return this.ownerBaseUrls.get(ownerUid) || "";
+  }
+  upsertFcmDevice(params) {
+    const tokenClean = params.token.trim();
+    const deviceId = `fcm_${crypto2.createHash("sha256").update(`${params.ownerUid}:${tokenClean}`).digest("hex").slice(0, 20)}`;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const existing = this.fcmDevices.get(deviceId);
+    const record = {
+      id: deviceId,
+      ownerUid: params.ownerUid,
+      tokenMasked: maskToken(tokenClean),
+      deviceLabel: String(params.deviceLabel || existing?.record.deviceLabel || "Device").slice(0, 80),
+      platform: params.platform || existing?.record.platform || "android",
+      userAgent: String(params.userAgent || existing?.record.userAgent || "").slice(0, 260),
+      createdAtIso: existing?.record.createdAtIso || nowIso,
+      lastActiveAt: nowIso
+    };
+    this.fcmDevices.set(deviceId, {
+      record,
+      encryptedToken: encryptToken(tokenClean)
+    });
+    this.saveToDisk();
+    return record;
+  }
+  getFcmDevicesForOwner(ownerUid) {
+    const out = [];
+    for (const entry of this.fcmDevices.values()) {
+      if (entry.record.ownerUid !== ownerUid) continue;
+      try {
+        out.push({
+          record: entry.record,
+          plainToken: decryptToken(entry.encryptedToken)
+        });
+      } catch {
+      }
+    }
+    return out.sort((a, b) => b.record.lastActiveAt.localeCompare(a.record.lastActiveAt));
+  }
+  removeFcmDevice(deviceId, ownerUid) {
+    const existing = this.fcmDevices.get(deviceId);
+    if (!existing || existing.record.ownerUid !== ownerUid) return false;
+    this.fcmDevices.delete(deviceId);
+    this.saveToDisk();
+    return true;
+  }
+  removeFcmTokens(ownerUid, tokensToRemove) {
+    if (tokensToRemove.length === 0) return;
+    const set = new Set(tokensToRemove);
+    let changed = false;
+    for (const [did, entry] of this.fcmDevices.entries()) {
+      if (entry.record.ownerUid !== ownerUid) continue;
+      try {
+        const plain = decryptToken(entry.encryptedToken);
+        if (set.has(plain)) {
+          this.fcmDevices.delete(did);
+          changed = true;
+        }
+      } catch {
+        this.fcmDevices.delete(did);
+        changed = true;
+      }
+    }
+    if (changed) this.saveToDisk();
+  }
+  createNotificationLinkCode(ownerUid, channel, botId) {
+    const now = Date.now();
+    for (const [k, v] of this.notificationLinkCodes.entries()) {
+      if (v.expiresAtMs <= now) this.notificationLinkCodes.delete(k);
+    }
+    const code = `link_${crypto2.randomBytes(5).toString("hex")}`;
+    const entry = {
+      code,
+      ownerUid,
+      channel,
+      botId,
+      expiresAtMs: now + 15 * 6e4
+    };
+    this.notificationLinkCodes.set(code, entry);
+    return entry;
+  }
+  consumeNotificationLinkCode(rawText, channel) {
+    const m = String(rawText || "").match(/(link_[a-f0-9]{10})/i);
+    if (!m) return null;
+    const code = m[1].toLowerCase();
+    const entry = this.notificationLinkCodes.get(code);
+    if (!entry) return null;
+    if (entry.channel !== channel || entry.expiresAtMs <= Date.now()) {
+      if (entry.expiresAtMs <= Date.now()) this.notificationLinkCodes.delete(code);
+      return null;
+    }
+    this.notificationLinkCodes.delete(code);
+    return entry;
+  }
+  recordKnownViberSubscriber(ownerUid, botId, subscriberId, name, avatarUrl) {
+    if (!ownerUid || !botId || !subscriberId) return;
+    const existing = this.knownViberSubscribers.get(ownerUid) || [];
+    const filtered = existing.filter(
+      (s) => !(s.botId === botId && s.subscriberId === subscriberId)
+    );
+    filtered.unshift({
+      botId,
+      subscriberId,
+      name: String(name || subscriberId).slice(0, 120),
+      avatarUrl: String(avatarUrl || "").slice(0, 512),
+      lastSeenAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    this.knownViberSubscribers.set(ownerUid, filtered.slice(0, 60));
+    this.saveToDisk();
+  }
+  getKnownViberSubscribers(ownerUid) {
+    return this.knownViberSubscribers.get(ownerUid) || [];
+  }
+  hasNotifiedMessage(key) {
+    if (!key) return false;
+    return this.notifiedMessageKeys.has(key);
+  }
+  markNotifiedMessage(key) {
+    if (!key) return;
+    this.notifiedMessageKeys.add(key);
+    if (this.notifiedMessageKeys.size > 2e3) {
+      const first = this.notifiedMessageKeys.values().next().value;
+      if (first) this.notifiedMessageKeys.delete(first);
+    }
+    this.saveToDisk();
+  }
+  isTelegramOwnerNotifyGlobalEnabled() {
+    return this.telegramOwnerNotifyGlobalEnabled !== false;
+  }
+  setTelegramOwnerNotifyGlobalEnabled(enabled) {
+    this.telegramOwnerNotifyGlobalEnabled = Boolean(enabled);
+    this.saveToDisk();
+  }
+  getUserTelegramNotifyAllowed(uid) {
+    const profile = this.userProfiles.get(uid);
+    if (typeof profile?.telegramNotifyAllowed === "boolean") {
+      return profile.telegramNotifyAllowed;
+    }
+    if (this.userTelegramNotifyOverrides.has(uid)) {
+      return this.userTelegramNotifyOverrides.get(uid) !== false;
+    }
+    return true;
+  }
+  setUserTelegramNotifyAllowed(uid, allowed) {
+    const clean = Boolean(allowed);
+    this.userTelegramNotifyOverrides.set(uid, clean);
+    const existing = this.userProfiles.get(uid);
+    if (existing) {
+      this.userProfiles.set(uid, { ...existing, telegramNotifyAllowed: clean });
+    }
+    this.saveToDisk();
+  }
+  getAllNotificationConfigs() {
+    return Array.from(this.notificationConfigs.values());
+  }
+  recordTelegramNotifyAttempt(ownerUid, result) {
+    if (!ownerUid) return;
+    const prev = this.telegramNotifyStats.get(ownerUid) || { sentCount: 0 };
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const next = {
+      sentCount: result.ok ? (prev.sentCount || 0) + 1 : prev.sentCount || 0,
+      lastSentAt: result.ok ? nowIso : prev.lastSentAt,
+      lastError: result.ok ? "" : String(result.error || "Delivery failed").slice(0, 260),
+      lastBotName: result.botName ? String(result.botName).slice(0, 120) : prev.lastBotName
+    };
+    this.telegramNotifyStats.set(ownerUid, next);
+    this.saveToDisk();
+  }
+  getTelegramNotifyTelemetry(ownerUid) {
+    return this.telegramNotifyStats.get(ownerUid) || { sentCount: 0 };
   }
 };
 var runtimeVault = new RuntimeVault();
@@ -1812,6 +2137,10 @@ async function executeFlow(flow, ctx) {
   return { executed: steps.length > 0, steps };
 }
 
+// src/server/pushNotifier.ts
+import fs4 from "fs";
+init_firebaseConfig();
+
 // src/server/firestoreRest.ts
 init_firebaseConfig();
 var firebaseConfig = getServerFirebaseConfig();
@@ -2557,6 +2886,9 @@ async function runCollectionQuery(collectionId, limit, authHeader) {
     return [];
   }
 }
+async function fetchAllUsersFromFirestore(authHeader) {
+  return runCollectionQuery("users", 300, authHeader);
+}
 async function fetchAllBotsTechnicalFromFirestore(authHeader) {
   const bots = await runCollectionQuery("bots", 300, authHeader);
   return bots.map((b) => ({
@@ -2706,6 +3038,640 @@ async function fetchUserSessionsFromFirestore(authHeader) {
 }
 async function fetchAdminAuditLogsFromFirestore(authHeader) {
   return runCollectionQuery("admin_audit_logs", 200, authHeader);
+}
+async function fetchNotificationPolicyFromFirestore(authHeader) {
+  try {
+    const res = await fetch(
+      `${REST_BASE}/platform_config/notifications?key=${encodeURIComponent(API_KEY)}`,
+      { headers: buildHeaders(authHeader, false) }
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json.fields) return null;
+    return parseFsDoc(json);
+  } catch {
+    return null;
+  }
+}
+async function saveNotificationPolicyToFirestore(enabled, updatedByEmail, authHeader) {
+  if (!authHeader) return false;
+  try {
+    const docPath = `${BASE_DOC_ROOT}/platform_config/notifications`;
+    const existsRes = await fetch(
+      `${REST_BASE}/platform_config/notifications?key=${encodeURIComponent(API_KEY)}`,
+      { headers: buildHeaders(authHeader, false) }
+    );
+    const exists = existsRes.ok;
+    const payload = {
+      id: "notifications",
+      telegramOwnerNotificationsEnabled: Boolean(enabled),
+      updatedBy: updatedByEmail.slice(0, 254),
+      updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const write = exists ? {
+      update: { name: docPath, fields: toFsFields(payload) },
+      updateMask: {
+        fieldPaths: [
+          "telegramOwnerNotificationsEnabled",
+          "updatedBy",
+          "updatedAtIso",
+          "updatedAt"
+        ]
+      },
+      updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }]
+    } : {
+      update: { name: docPath, fields: toFsFields(payload) },
+      currentDocument: { exists: false },
+      updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }]
+    };
+    return await commitWrites([write], authHeader);
+  } catch {
+    return false;
+  }
+}
+async function updateUserTelegramNotifyAllowedInFirestore(uid, allowed, authHeader) {
+  if (!authHeader) return false;
+  const safeUid = uid.replace(/[^a-zA-Z0-9_\-]/g, "");
+  if (!safeUid) return false;
+  return commitWrites(
+    [
+      {
+        update: {
+          name: `${BASE_DOC_ROOT}/users/${safeUid}`,
+          fields: toFsFields({
+            telegramNotifyAllowed: Boolean(allowed)
+          })
+        },
+        updateMask: { fieldPaths: ["telegramNotifyAllowed", "updatedAt"] },
+        updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }]
+      }
+    ],
+    authHeader
+  );
+}
+
+// src/server/pushNotifier.ts
+var TELEGRAM_API_BASE2 = "https://api.telegram.org";
+var DEFAULT_FALLBACK_URL = "https://gen-lang-client-0250089335.web.app";
+var policyCache = null;
+function invalidateNotificationPolicyCache() {
+  policyCache = null;
+}
+async function getEffectiveTelegramNotifyGlobalEnabled(authHeader, forceRefresh = false) {
+  if (!forceRefresh && policyCache && Date.now() - policyCache.checkedAtMs < 15e3) {
+    return policyCache.globalEnabled;
+  }
+  const remote = await fetchNotificationPolicyFromFirestore(authHeader);
+  if (remote && typeof remote.telegramOwnerNotificationsEnabled === "boolean") {
+    runtimeVault.setTelegramOwnerNotifyGlobalEnabled(remote.telegramOwnerNotificationsEnabled);
+    policyCache = {
+      checkedAtMs: Date.now(),
+      globalEnabled: remote.telegramOwnerNotificationsEnabled
+    };
+    return remote.telegramOwnerNotificationsEnabled;
+  }
+  const fallback = runtimeVault.isTelegramOwnerNotifyGlobalEnabled();
+  policyCache = { checkedAtMs: Date.now(), globalEnabled: fallback };
+  return fallback;
+}
+async function isTelegramOwnerNotifyPermitted(ownerUid, authHeader) {
+  const globalEnabled = await getEffectiveTelegramNotifyGlobalEnabled(authHeader);
+  let userAllowed = runtimeVault.getUserTelegramNotifyAllowed(ownerUid);
+  if (authHeader) {
+    const remoteProfile = await fetchUserProfileFromFirestore(ownerUid, authHeader);
+    if (remoteProfile) {
+      runtimeVault.setUserProfile(remoteProfile);
+      userAllowed = remoteProfile.telegramNotifyAllowed !== false;
+    }
+  }
+  if (!globalEnabled) {
+    return {
+      permitted: false,
+      globalEnabled: false,
+      userAllowed,
+      reason: "Telegram Owner Notifications are currently paused globally by the Administrator."
+    };
+  }
+  if (!userAllowed) {
+    return {
+      permitted: false,
+      globalEnabled: true,
+      userAllowed: false,
+      reason: "Telegram Owner Notifications are disabled for your account by the Administrator."
+    };
+  }
+  return {
+    permitted: true,
+    globalEnabled: true,
+    userAllowed: true
+  };
+}
+var fcmHealthCache = null;
+function buildCustomerChatUrl(baseUrl, customerId) {
+  const cleanBase = (baseUrl || "").trim().replace(/\/+$/, "") || DEFAULT_FALLBACK_URL;
+  return `${cleanBase}/?nav=inbox&customerId=${encodeURIComponent(customerId)}`;
+}
+function isHttpsButtonUrl(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return host !== "localhost" && host !== "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+function formatPlatformLabel(platform) {
+  if (platform === "telegram") return "Telegram";
+  if (platform === "viber") return "Viber";
+  if (platform === "facebook") return "Facebook Messenger";
+  return String(platform || "Bot");
+}
+function formatReadableTime(iso) {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString("en-US", {
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true
+    });
+  } catch {
+    return iso;
+  }
+}
+async function getFirebaseAdminApp() {
+  const adminAppMod = await import("firebase-admin/app");
+  if (adminAppMod.getApps().length > 0) {
+    return adminAppMod.getApp();
+  }
+  const firebaseConfig2 = getServerFirebaseConfig();
+  const saJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (saJson) {
+    const parsed = JSON.parse(saJson);
+    return adminAppMod.initializeApp({
+      credential: adminAppMod.cert(parsed),
+      projectId: parsed.project_id || firebaseConfig2.projectId
+    });
+  }
+  return adminAppMod.initializeApp({
+    projectId: firebaseConfig2.projectId
+  });
+}
+async function checkFcmServerHealth(force = false) {
+  if (!force && fcmHealthCache && Date.now() - fcmHealthCache.checkedAtMs < 6e4) {
+    return {
+      serverReady: fcmHealthCache.serverReady,
+      reason: fcmHealthCache.reason
+    };
+  }
+  try {
+    const hasSaJson = Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim());
+    const credsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+    const hasCredsFile = Boolean(credsPath && fs4.existsSync(credsPath));
+    const app = await getFirebaseAdminApp();
+    if (hasSaJson || hasCredsFile) {
+      fcmHealthCache = {
+        checkedAtMs: Date.now(),
+        serverReady: true,
+        reason: "Firebase Admin Messaging credentials configured."
+      };
+      return { serverReady: true, reason: fcmHealthCache.reason };
+    }
+    if (app.options.credential) {
+      try {
+        const tok = await Promise.race([
+          app.options.credential.getAccessToken(),
+          new Promise((resolve) => setTimeout(() => resolve(null), 1500))
+        ]);
+        if (tok && tok.access_token) {
+          fcmHealthCache = {
+            checkedAtMs: Date.now(),
+            serverReady: true,
+            reason: "Application Default Credentials available for FCM."
+          };
+          return { serverReady: true, reason: fcmHealthCache.reason };
+        }
+      } catch {
+      }
+    }
+    fcmHealthCache = {
+      checkedAtMs: Date.now(),
+      serverReady: false,
+      reason: "FCM server push requires Firebase Admin Messaging credentials (FIREBASE_SERVICE_ACCOUNT_JSON or GOOGLE_APPLICATION_CREDENTIALS with Cloud Messaging Admin permission)."
+    };
+    return { serverReady: false, reason: fcmHealthCache.reason };
+  } catch (err) {
+    const reason = maskSensitiveText(
+      err instanceof Error ? err.message : "Unable to initialize Firebase Admin Messaging."
+    );
+    fcmHealthCache = {
+      checkedAtMs: Date.now(),
+      serverReady: false,
+      reason
+    };
+    return { serverReady: false, reason };
+  }
+}
+async function sendTelegramOwnerNotification(params) {
+  const chatId = params.config.telegramChatId?.trim();
+  if (!chatId) {
+    return { ok: false, error: "Personal Telegram Chat ID is not configured." };
+  }
+  const ownerBots = runtimeVault.getBotsByOwner(params.ownerUid).filter((b) => b.bot.platform === "telegram" && b.bot.status === "connected" && b.plainToken);
+  const selectedEntry = params.config.telegramBotId && ownerBots.find((b) => b.bot.id === params.config.telegramBotId) || ownerBots[0];
+  if (!selectedEntry) {
+    return {
+      ok: false,
+      error: "No connected Telegram bot is available to deliver owner notifications."
+    };
+  }
+  const chatUrl = buildCustomerChatUrl(params.baseUrl, params.customerId);
+  const timeStr = formatReadableTime(params.timestampIso);
+  const preview = (params.messagePreview || "[Attachment]").trim().slice(0, 320);
+  const lines = [
+    `\u{1F514} New ${formatPlatformLabel(params.platform)} Message`,
+    `\u{1F464} Customer: ${params.customerName}`,
+    `\u{1F916} Bot: ${params.botName}`,
+    `\u{1F552} Time: ${timeStr}`,
+    `\u{1F4AC} Message: ${preview}`,
+    "",
+    `\u{1F517} Open Chat: ${chatUrl}`
+  ];
+  const payload = {
+    chat_id: chatId,
+    text: lines.join("\n"),
+    disable_web_page_preview: true
+  };
+  if (isHttpsButtonUrl(chatUrl)) {
+    payload.reply_markup = {
+      inline_keyboard: [[{ text: "Open Customer Chat", url: chatUrl }]]
+    };
+  }
+  try {
+    const res = await fetch(`${TELEGRAM_API_BASE2}/bot${selectedEntry.plainToken}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8e3)
+    });
+    const json = await res.json();
+    if (!json.ok) {
+      const errMsg = maskSensitiveText(json.description || "Telegram notification sendMessage failed.");
+      runtimeVault.recordTelegramNotifyAttempt(params.ownerUid, {
+        ok: false,
+        error: errMsg,
+        botName: selectedEntry.bot.name
+      });
+      return {
+        ok: false,
+        error: errMsg
+      };
+    }
+    runtimeVault.recordTelegramNotifyAttempt(params.ownerUid, {
+      ok: true,
+      botName: selectedEntry.bot.name
+    });
+    return { ok: true };
+  } catch (err) {
+    const errMsg = maskSensitiveText(
+      err instanceof Error ? err.message : "Telegram notification request failed."
+    );
+    runtimeVault.recordTelegramNotifyAttempt(params.ownerUid, {
+      ok: false,
+      error: errMsg,
+      botName: selectedEntry.bot.name
+    });
+    return {
+      ok: false,
+      error: errMsg
+    };
+  }
+}
+async function sendViberOwnerNotification(params) {
+  const targets = /* @__PURE__ */ new Map();
+  for (const sub of params.config.viberSubscribers || []) {
+    if (sub.botId && sub.subscriberId) {
+      targets.set(`${sub.botId}:${sub.subscriberId}`, {
+        botId: sub.botId,
+        subscriberId: sub.subscriberId
+      });
+    }
+  }
+  if (params.config.viberBotId && params.config.viberUserId) {
+    targets.set(`${params.config.viberBotId}:${params.config.viberUserId}`, {
+      botId: params.config.viberBotId,
+      subscriberId: params.config.viberUserId
+    });
+  }
+  if (targets.size === 0) {
+    return {
+      ok: false,
+      sentCount: 0,
+      error: "No authorized Viber subscriber configured for owner notifications."
+    };
+  }
+  const chatUrl = buildCustomerChatUrl(params.baseUrl, params.customerId);
+  const timeStr = formatReadableTime(params.timestampIso);
+  const preview = (params.messagePreview || "[Attachment]").trim().slice(0, 320);
+  const text = [
+    `\u{1F514} New ${formatPlatformLabel(params.platform)} Message`,
+    `Customer: ${params.customerName}`,
+    `Bot: ${params.botName}`,
+    `Time: ${timeStr}`,
+    `Message: ${preview}`,
+    `Open Chat: ${chatUrl}`
+  ].join("\n");
+  let sentCount = 0;
+  const errors = [];
+  for (const target of targets.values()) {
+    const entry = runtimeVault.getBot(target.botId);
+    if (!entry || entry.bot.ownerUid !== params.ownerUid || entry.bot.platform !== "viber" || entry.bot.status !== "connected" || !entry.plainToken) {
+      errors.push(`Viber bot "${target.botId}" is not connected.`);
+      continue;
+    }
+    const res = await sendViberMessage(entry.plainToken, target.subscriberId, {
+      messageType: "text",
+      text,
+      senderName: "ForeverBot Alert"
+    });
+    if (res.ok) {
+      sentCount += 1;
+    } else if (res.error) {
+      errors.push(maskSensitiveText(res.error));
+    }
+  }
+  if (sentCount === 0) {
+    return {
+      ok: false,
+      sentCount: 0,
+      error: errors[0] || "Viber owner notification failed."
+    };
+  }
+  return {
+    ok: true,
+    sentCount,
+    ...errors.length > 0 ? { error: errors[0] } : {}
+  };
+}
+async function sendFcmMulticast(params) {
+  const devices = runtimeVault.getFcmDevicesForOwner(params.ownerUid);
+  if (devices.length === 0) {
+    return {
+      ok: false,
+      sentCount: 0,
+      error: "No registered Android / Web push devices found for this account."
+    };
+  }
+  const chatUrl = buildCustomerChatUrl(params.baseUrl, params.customerId);
+  const tokens = devices.map((d) => d.plainToken);
+  try {
+    const app = await getFirebaseAdminApp();
+    const { getMessaging } = await import("firebase-admin/messaging");
+    const messaging = getMessaging(app);
+    const response = await messaging.sendEachForMulticast({
+      tokens,
+      notification: {
+        title: params.title.slice(0, 120),
+        body: params.body.slice(0, 240)
+      },
+      data: {
+        customerId: params.customerId,
+        botId: params.botId,
+        platform: String(params.platform),
+        messageId: params.messageId || "",
+        url: chatUrl,
+        clickAction: "OPEN_INBOX"
+      },
+      android: {
+        priority: "high",
+        notification: {
+          channelId: "foreverbot_messages",
+          tag: params.customerId,
+          clickAction: "OPEN_INBOX"
+        }
+      },
+      webpush: {
+        headers: {
+          Urgency: "high"
+        },
+        notification: {
+          title: params.title.slice(0, 120),
+          body: params.body.slice(0, 240),
+          icon: "/pwa-192x192.png",
+          badge: "/favicon-32x32.png",
+          tag: `foreverbot-${params.customerId}`,
+          renotify: true
+        },
+        fcmOptions: {
+          link: chatUrl
+        }
+      }
+    });
+    const deadTokens = [];
+    let firstError = "";
+    response.responses.forEach((resp, idx) => {
+      if (!resp.success && resp.error) {
+        const code = resp.error.code || "";
+        if (code === "messaging/registration-token-not-registered" || code === "messaging/invalid-registration-token") {
+          deadTokens.push(tokens[idx]);
+        }
+        if (!firstError) {
+          firstError = maskSensitiveText(resp.error.message || code || "FCM send error");
+        }
+      }
+    });
+    if (deadTokens.length > 0) {
+      runtimeVault.removeFcmTokens(params.ownerUid, deadTokens);
+    }
+    if (response.successCount === 0) {
+      return {
+        ok: false,
+        sentCount: 0,
+        error: firstError || "FCM push delivery returned 0 successful sends."
+      };
+    }
+    return {
+      ok: true,
+      sentCount: response.successCount,
+      ...firstError ? { error: firstError } : {}
+    };
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : "Firebase Cloud Messaging error.";
+    return {
+      ok: false,
+      sentCount: 0,
+      error: maskSensitiveText(rawMsg)
+    };
+  }
+}
+async function dispatchOwnerNotifications(params) {
+  const dedupeKey = `notif:${params.ownerUid}:${params.dedupeKeyId}`;
+  if (runtimeVault.hasNotifiedMessage(dedupeKey)) {
+    return;
+  }
+  runtimeVault.markNotifiedMessage(dedupeKey);
+  const config = runtimeVault.getNotificationConfig(params.ownerUid);
+  const resolvedBase = params.baseUrl || runtimeVault.getOwnerBaseUrl(params.ownerUid) || DEFAULT_FALLBACK_URL;
+  const tasks = [];
+  if (config.telegramEnabled && config.telegramChatId) {
+    const perm = await isTelegramOwnerNotifyPermitted(params.ownerUid);
+    if (perm.permitted) {
+      tasks.push(
+        sendTelegramOwnerNotification({
+          ownerUid: params.ownerUid,
+          config,
+          customerName: params.customerName,
+          customerId: params.customerId,
+          botName: params.botName,
+          platform: params.platform,
+          messagePreview: params.messagePreview,
+          timestampIso: params.timestampIso,
+          baseUrl: resolvedBase
+        })
+      );
+    }
+  }
+  if (config.viberEnabled && (config.viberSubscribers && config.viberSubscribers.length > 0 || config.viberBotId && config.viberUserId)) {
+    tasks.push(
+      sendViberOwnerNotification({
+        ownerUid: params.ownerUid,
+        config,
+        customerName: params.customerName,
+        customerId: params.customerId,
+        botName: params.botName,
+        platform: params.platform,
+        messagePreview: params.messagePreview,
+        timestampIso: params.timestampIso,
+        baseUrl: resolvedBase
+      })
+    );
+  }
+  if (config.fcmPushEnabled) {
+    tasks.push(
+      sendFcmMulticast({
+        ownerUid: params.ownerUid,
+        title: `ForeverBot \xB7 ${formatPlatformLabel(params.platform)} (${params.botName})`,
+        body: `${params.customerName}: ${(params.messagePreview || "[Attachment]").slice(0, 180)}`,
+        customerId: params.customerId,
+        botId: params.botId,
+        platform: params.platform,
+        messageId: params.messageId,
+        baseUrl: resolvedBase
+      })
+    );
+  }
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
+}
+async function buildNotificationChannelStatus(ownerUid, authHeader) {
+  const config = runtimeVault.getNotificationConfig(ownerUid);
+  const ownerBots = runtimeVault.getBotsByOwner(ownerUid);
+  const tgBots = ownerBots.filter(
+    (b) => b.bot.platform === "telegram" && b.bot.status === "connected"
+  );
+  const viberBots = ownerBots.filter(
+    (b) => b.bot.platform === "viber" && b.bot.status === "connected"
+  );
+  const selectedTg = config.telegramBotId && tgBots.find((b) => b.bot.id === config.telegramBotId) || tgBots[0];
+  const subSet = /* @__PURE__ */ new Set();
+  for (const s of config.viberSubscribers || []) {
+    if (s.botId && s.subscriberId) subSet.add(`${s.botId}:${s.subscriberId}`);
+  }
+  if (config.viberBotId && config.viberUserId) {
+    subSet.add(`${config.viberBotId}:${config.viberUserId}`);
+  }
+  const selectedViber = config.viberBotId && viberBots.find((b) => b.bot.id === config.viberBotId) || viberBots[0];
+  const devices = runtimeVault.getFcmDevicesForOwner(ownerUid);
+  const [fcmHealth, tgPerm] = await Promise.all([
+    checkFcmServerHealth(),
+    isTelegramOwnerNotifyPermitted(ownerUid, authHeader)
+  ]);
+  const tgTelemetry = runtimeVault.getTelegramNotifyTelemetry(ownerUid);
+  return {
+    telegram: {
+      enabled: Boolean(config.telegramEnabled),
+      connected: Boolean(config.telegramChatId && selectedTg && tgPerm.permitted),
+      allowedByAdmin: tgPerm.userAllowed,
+      globalEnabled: tgPerm.globalEnabled,
+      sentCount: tgTelemetry.sentCount || 0,
+      lastSentAt: tgTelemetry.lastSentAt || "",
+      lastError: tgTelemetry.lastError || "",
+      chatId: config.telegramChatId || "",
+      botName: selectedTg?.bot.name || "",
+      detail: !tgPerm.globalEnabled ? "Paused globally by Administrator." : !tgPerm.userAllowed ? "Disabled for your account by Administrator." : !selectedTg ? "Connect at least 1 Telegram bot in Bot Management." : !config.telegramChatId ? "Link your personal Telegram account or enter your Telegram Chat ID." : config.telegramEnabled ? `Active via ${selectedTg.bot.name} -> Chat ${config.telegramChatId}` : `Linked to ${selectedTg.bot.name} (Currently switched OFF)`
+    },
+    viber: {
+      enabled: Boolean(config.viberEnabled),
+      connected: Boolean(subSet.size > 0 && viberBots.length > 0),
+      subscriberCount: subSet.size,
+      botName: selectedViber?.bot.name || "",
+      detail: viberBots.length === 0 ? "Connect at least 1 Viber bot in Bot Management." : subSet.size === 0 ? "Add or link at least 1 authorized Viber subscriber." : config.viberEnabled ? `Active for ${subSet.size} authorized Viber subscriber(s).` : `${subSet.size} subscriber(s) ready (Currently switched OFF)`
+    },
+    fcm: {
+      enabled: Boolean(config.fcmPushEnabled),
+      serverReady: fcmHealth.serverReady,
+      registeredDevices: devices.length,
+      detail: !fcmHealth.serverReady ? fcmHealth.reason : devices.length === 0 ? "No Android / Browser devices registered yet." : config.fcmPushEnabled ? `Ready across ${devices.length} registered device(s).` : `${devices.length} device(s) registered (Currently switched OFF)`
+    }
+  };
+}
+async function sendTestOwnerNotification(params) {
+  const config = runtimeVault.getNotificationConfig(params.ownerUid);
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const baseUrl = params.baseUrl || runtimeVault.getOwnerBaseUrl(params.ownerUid) || DEFAULT_FALLBACK_URL;
+  const results = {};
+  if (params.channel === "telegram" || params.channel === "all") {
+    const perm = await isTelegramOwnerNotifyPermitted(params.ownerUid, params.authHeader);
+    if (!perm.permitted) {
+      results.telegram = {
+        ok: false,
+        error: perm.reason || "Telegram Owner Notifications are disabled by Administrator."
+      };
+    } else {
+      results.telegram = await sendTelegramOwnerNotification({
+        ownerUid: params.ownerUid,
+        config,
+        customerName: "ForeverBot Test Verification",
+        customerId: "test_verification",
+        botName: "ForeverBot System",
+        platform: "telegram",
+        messagePreview: "Real-time Telegram owner notification test succeeded.",
+        timestampIso: nowIso,
+        baseUrl
+      });
+    }
+  }
+  if (params.channel === "viber" || params.channel === "all") {
+    results.viber = await sendViberOwnerNotification({
+      ownerUid: params.ownerUid,
+      config,
+      customerName: "ForeverBot Test Verification",
+      customerId: "test_verification",
+      botName: "ForeverBot System",
+      platform: "viber",
+      messagePreview: "Real-time Viber owner notification test succeeded.",
+      timestampIso: nowIso,
+      baseUrl
+    });
+  }
+  if (params.channel === "fcm" || params.channel === "all") {
+    results.fcm = await sendFcmMulticast({
+      ownerUid: params.ownerUid,
+      title: "ForeverBot \xB7 Test Push Alert",
+      body: "Android & Background Push Notifications are working on this device.",
+      customerId: "test_verification",
+      botId: "system_test",
+      platform: "telegram",
+      messageId: `test_${Date.now()}`,
+      baseUrl
+    });
+  }
+  const anySucceeded = Object.values(results).some((r) => r.ok);
+  return { ok: anySucceeded, results };
 }
 
 // src/lib/subscription.ts
@@ -2905,8 +3871,8 @@ var IS_SERVERLESS2 = Boolean(
 var PORT = Number(process.env.PORT || 3e3);
 var UPLOAD_DIR = IS_SERVERLESS2 ? path4.join(os2.tmpdir(), "forever-bot-uploads") : path4.resolve(process.cwd(), ".data", "uploads");
 try {
-  if (!fs4.existsSync(UPLOAD_DIR)) {
-    fs4.mkdirSync(UPLOAD_DIR, { recursive: true });
+  if (!fs5.existsSync(UPLOAD_DIR)) {
+    fs5.mkdirSync(UPLOAD_DIR, { recursive: true });
   }
 } catch {
 }
@@ -2971,8 +3937,8 @@ var upload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => {
       try {
-        if (!fs4.existsSync(UPLOAD_DIR)) {
-          fs4.mkdirSync(UPLOAD_DIR, { recursive: true });
+        if (!fs5.existsSync(UPLOAD_DIR)) {
+          fs5.mkdirSync(UPLOAD_DIR, { recursive: true });
         }
       } catch {
       }
@@ -3123,7 +4089,8 @@ function createApp(hooks = {}) {
     const origin = String(req.headers.origin || "").trim();
     const isAllowedLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
     const isAllowedFirebaseSubdomain = /^https:\/\/gen-lang-client-0250089335--[a-z0-9-]+\.web\.app$/i.test(origin);
-    if (origin && (allowedCorsOrigins.has(origin) || isAllowedLocalhost || isAllowedFirebaseSubdomain)) {
+    const isAllowedCloudRunPreview = /^https:\/\/ais-(dev|pre)-[a-z0-9-]+-[0-9]+\.asia-southeast1\.run\.app$/i.test(origin);
+    if (origin && (allowedCorsOrigins.has(origin) || isAllowedLocalhost || isAllowedFirebaseSubdomain || isAllowedCloudRunPreview)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Vary", "Origin");
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
@@ -3436,6 +4403,21 @@ function createApp(hooks = {}) {
         data: pendingEvent.payload
       });
     }
+    void dispatchOwnerNotifications({
+      ownerUid: bot.ownerUid,
+      botId: bot.id,
+      botName: bot.name,
+      platform: bot.platform,
+      customerId,
+      customerName: platformName,
+      messageId,
+      dedupeKeyId: dedupeId,
+      messagePreview: text,
+      timestampIso,
+      baseUrl: runtimeVault.getOwnerBaseUrl(bot.ownerUid) || resolvePublicBaseUrl()
+    }).catch((err) => {
+      console.warn("Owner notification dispatch notice:", err);
+    });
     const ownerSub = await checkOwnerSubscription(bot.ownerUid, void 0, authHeader);
     const shouldRunFlows = bot.platform === "facebook" ? bot.permissions?.allowFlows === true : bot.permissions?.allowFlows !== false;
     if (shouldRunFlows && ownerSub.active) {
@@ -3583,6 +4565,33 @@ function createApp(hooks = {}) {
     if (!chatId) return;
     const platformName = [from?.first_name, from?.last_name].filter(Boolean).join(" ") || String(chat?.title || chat?.username || `User ${chatId}`);
     const username = from?.username ? `@${String(from.username)}` : "";
+    const rawText = String(msg.text || msg.caption || "").trim();
+    if (rawText) {
+      const linked = runtimeVault.consumeNotificationLinkCode(rawText, "telegram");
+      if (linked && (!linked.botId || linked.botId === bot.id)) {
+        const tgPerm = await isTelegramOwnerNotifyPermitted(linked.ownerUid, authHeader);
+        if (!tgPerm.permitted) {
+          await sendTelegramMessage(plainToken, chatId, {
+            messageType: "text",
+            text: tgPerm.reason || "Telegram Owner Notifications are currently disabled by Administrator."
+          });
+          return;
+        }
+        const curCfg = runtimeVault.getNotificationConfig(linked.ownerUid);
+        runtimeVault.setNotificationConfig(linked.ownerUid, {
+          ...curCfg,
+          telegramEnabled: true,
+          telegramChatId: chatId,
+          telegramBotId: bot.id,
+          telegramUsername: username || platformName
+        });
+        await sendTelegramMessage(plainToken, chatId, {
+          messageType: "text",
+          text: `ForeverBot linked! Real-time customer notifications will now be sent to this Telegram account (Chat ID: ${chatId}).`
+        });
+        return;
+      }
+    }
     let messageType = "text";
     let text = String(msg.text || msg.caption || "");
     let mediaUrl = "";
@@ -3742,8 +4751,8 @@ function createApp(hooks = {}) {
     async (req, res) => {
       try {
         const { mimeType, dataBase64, fileName, purpose } = req.body || {};
-        const resolvedPurpose = purpose === "bank_logo" || purpose === "maintenance_logo" || purpose === "maintenance_bg" ? purpose : "payment_screenshot";
-        if (resolvedPurpose !== "payment_screenshot") {
+        const resolvedPurpose = purpose === "bank_logo" || purpose === "maintenance_logo" || purpose === "maintenance_bg" || purpose === "saved_note_image" ? purpose : "payment_screenshot";
+        if (resolvedPurpose !== "payment_screenshot" && resolvedPurpose !== "saved_note_image") {
           const admin = await isCallerAdmin(req.user, req.headers.authorization);
           if (!admin) {
             emitSecurityEvent(
@@ -3855,9 +4864,9 @@ function createApp(hooks = {}) {
         res.status(404).json({ ok: false, error: "Asset not found" });
         return;
       }
-      if (asset.purpose === "payment_screenshot") {
+      if (asset.purpose === "payment_screenshot" || asset.purpose === "saved_note_image") {
         if (!authHeader || !authHeader.startsWith("Bearer ")) {
-          res.status(401).json({ ok: false, error: "Authentication required to view payment screenshots." });
+          res.status(401).json({ ok: false, error: "Authentication required to view this private image." });
           return;
         }
         const verifier = hooks.verifyToken;
@@ -3865,10 +4874,17 @@ function createApp(hooks = {}) {
           const identity = verifier ? await verifier(authHeader.slice("Bearer ".length).trim()) : await (await Promise.resolve().then(() => (init_firebaseAuthMiddleware(), firebaseAuthMiddleware_exports))).verifyFirebaseJwtWithGoogleCerts(
             authHeader.slice("Bearer ".length).trim()
           );
-          const admin = await isCallerAdmin(identity, authHeader);
-          if (!admin && asset.ownerUid !== identity.uid) {
-            res.status(403).json({ ok: false, error: "Forbidden" });
-            return;
+          if (asset.purpose === "saved_note_image") {
+            if (asset.ownerUid !== identity.uid) {
+              res.status(403).json({ ok: false, error: "Forbidden" });
+              return;
+            }
+          } else {
+            const admin = await isCallerAdmin(identity, authHeader);
+            if (!admin && asset.ownerUid !== identity.uid) {
+              res.status(403).json({ ok: false, error: "Forbidden" });
+              return;
+            }
           }
         } catch {
           res.status(401).json({ ok: false, error: "Invalid authentication token." });
@@ -3881,7 +4897,7 @@ function createApp(hooks = {}) {
       res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox;");
       res.setHeader(
         "Cache-Control",
-        asset.purpose === "payment_screenshot" ? "private, max-age=300" : "public, max-age=86400"
+        asset.purpose === "payment_screenshot" || asset.purpose === "saved_note_image" ? "private, max-age=300" : "public, max-age=86400"
       );
       res.send(buf);
     } catch (error) {
@@ -3917,7 +4933,7 @@ function createApp(hooks = {}) {
       let fileBase64 = "";
       if (req.file.size <= 3.5 * 1024 * 1024) {
         try {
-          fileBase64 = fs4.readFileSync(req.file.path).toString("base64");
+          fileBase64 = fs5.readFileSync(req.file.path).toString("base64");
         } catch {
           fileBase64 = "";
         }
@@ -3972,22 +4988,35 @@ function createApp(hooks = {}) {
   });
   app.post("/api/sync/bootstrap", requireAuth, enforceNotUnderMaintenance, async (req, res) => {
     try {
-      const { bots, flows, userProfile } = req.body;
+      const { bots, flows, userProfile, authoritativeBots } = req.body;
       if (userProfile && userProfile.uid === req.user.uid) {
         runtimeVault.setUserProfile(userProfile);
       }
+      runtimeVault.setOwnerBaseUrl(req.user.uid, resolvePublicBaseUrl(req));
       let loadedBots = 0;
+      const activeBotIds = [];
       if (Array.isArray(bots)) {
         for (const bot of bots) {
-          if (!bot?.id || !bot.encryptedToken) continue;
-          if (bot.ownerUid !== req.user.uid) continue;
+          if (!bot?.id) continue;
+          if (bot.ownerUid && bot.ownerUid !== req.user.uid) continue;
+          activeBotIds.push(bot.id);
+          if (!bot.encryptedToken) continue;
           try {
             const plain = decryptToken(bot.encryptedToken);
             runtimeVault.setBot(bot, plain);
             loadedBots++;
           } catch (err) {
-            console.warn(`Could not decrypt token for bot ${bot.id}:`, err);
+            const existing = runtimeVault.getBot(bot.id);
+            if (existing?.plainToken && existing.bot.ownerUid === req.user.uid) {
+              runtimeVault.setBot(bot, existing.plainToken);
+              loadedBots++;
+            } else {
+              console.warn(`Could not decrypt token for bot ${bot.id}:`, err);
+            }
           }
+        }
+        if (authoritativeBots === true) {
+          runtimeVault.reconcileOwnerBots(req.user.uid, activeBotIds);
         }
       }
       if (Array.isArray(flows)) {
@@ -4128,6 +5157,187 @@ function createApp(hooks = {}) {
       }
     }
     res.json({ ok: true });
+  });
+  app.get("/api/notifications/config", requireAuth, async (req, res) => {
+    try {
+      const uid = req.user.uid;
+      runtimeVault.setOwnerBaseUrl(uid, resolvePublicBaseUrl(req));
+      const config = runtimeVault.getNotificationConfig(uid);
+      const devices = runtimeVault.getFcmDevicesForOwner(uid).map((d) => d.record);
+      const status = await buildNotificationChannelStatus(uid, req.headers.authorization);
+      const knownViberSubscribers = runtimeVault.getKnownViberSubscribers(uid);
+      res.json({
+        ok: true,
+        config,
+        devices,
+        status,
+        knownViberSubscribers
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : "Failed to load notification configuration."
+      });
+    }
+  });
+  app.post("/api/notifications/config", requireAuth, enforceNotUnderMaintenance, async (req, res) => {
+    try {
+      const uid = req.user.uid;
+      runtimeVault.setOwnerBaseUrl(uid, resolvePublicBaseUrl(req));
+      const body = req.body || {};
+      if (body.telegramEnabled === true) {
+        const tgPerm = await isTelegramOwnerNotifyPermitted(uid, req.headers.authorization);
+        if (!tgPerm.permitted) {
+          res.status(403).json({
+            ok: false,
+            error: tgPerm.reason || "Telegram Owner Notifications are disabled by Administrator."
+          });
+          return;
+        }
+      }
+      const prev = runtimeVault.getNotificationConfig(uid);
+      const updated = runtimeVault.setNotificationConfig(uid, {
+        ...prev,
+        ...body,
+        ownerUid: uid
+      });
+      const status = await buildNotificationChannelStatus(uid, req.headers.authorization);
+      const devices = runtimeVault.getFcmDevicesForOwner(uid).map((d) => d.record);
+      res.json({
+        ok: true,
+        config: updated,
+        devices,
+        status
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : "Failed to save notification configuration."
+      });
+    }
+  });
+  app.post("/api/notifications/link-code", requireAuth, enforceNotUnderMaintenance, async (req, res) => {
+    try {
+      const uid = req.user.uid;
+      const { channel, botId } = req.body || {};
+      if (channel !== "telegram" && channel !== "viber") {
+        res.status(400).json({ ok: false, error: "Channel must be telegram or viber." });
+        return;
+      }
+      if (channel === "telegram") {
+        const tgPerm = await isTelegramOwnerNotifyPermitted(uid, req.headers.authorization);
+        if (!tgPerm.permitted) {
+          res.status(403).json({
+            ok: false,
+            error: tgPerm.reason || "Telegram Owner Notifications are disabled by Administrator."
+          });
+          return;
+        }
+      }
+      if (botId) {
+        const entry2 = runtimeVault.getBot(botId);
+        if (entry2 && entry2.bot.ownerUid !== uid) {
+          res.status(403).json({ ok: false, error: "Forbidden: You do not own this bot." });
+          return;
+        }
+      }
+      const entry = runtimeVault.createNotificationLinkCode(uid, channel, botId?.trim() || void 0);
+      const selectedBot = entry.botId ? runtimeVault.getBot(entry.botId)?.bot : runtimeVault.getBotsByOwner(uid).find((b) => b.bot.platform === channel && b.bot.status === "connected")?.bot;
+      const cleanHandle = (selectedBot?.botUsername || "").replace(/^@+/, "");
+      const deepLinkUrl = channel === "telegram" && cleanHandle ? `https://t.me/${cleanHandle}?start=${entry.code}` : "";
+      res.json({
+        ok: true,
+        code: entry.code,
+        channel,
+        expiresAtIso: new Date(entry.expiresAtMs).toISOString(),
+        commandText: channel === "telegram" ? `/start ${entry.code}` : entry.code,
+        deepLinkUrl,
+        botName: selectedBot?.name || ""
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : "Failed to generate notification link code."
+      });
+    }
+  });
+  app.post("/api/notifications/fcm/register", requireAuth, async (req, res) => {
+    try {
+      const uid = req.user.uid;
+      runtimeVault.setOwnerBaseUrl(uid, resolvePublicBaseUrl(req));
+      const { token, deviceLabel, platform } = req.body || {};
+      const cleanToken = String(token || "").trim();
+      if (!cleanToken || cleanToken.length < 24 || cleanToken.length > 4096) {
+        res.status(400).json({ ok: false, error: "Valid FCM registration token is required." });
+        return;
+      }
+      const ua = String(req.headers["user-agent"] || "").slice(0, 260);
+      const inferredPlatform = platform === "android" || platform === "web" || platform === "desktop" ? platform : /android/i.test(ua) ? "android" : /mobile|iphone|ipad/i.test(ua) ? "web" : "desktop";
+      const device = runtimeVault.upsertFcmDevice({
+        ownerUid: uid,
+        token: cleanToken,
+        deviceLabel: deviceLabel?.trim() || (inferredPlatform === "android" ? "Android Device" : "Browser Device"),
+        platform: inferredPlatform,
+        userAgent: ua
+      });
+      const curCfg = runtimeVault.getNotificationConfig(uid);
+      if (!curCfg.fcmPushEnabled) {
+        runtimeVault.setNotificationConfig(uid, { ...curCfg, fcmPushEnabled: true });
+      }
+      const devices = runtimeVault.getFcmDevicesForOwner(uid).map((d) => d.record);
+      const status = await buildNotificationChannelStatus(uid, req.headers.authorization);
+      res.json({ ok: true, device, devices, status });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : "Failed to register push device."
+      });
+    }
+  });
+  app.delete("/api/notifications/fcm/devices/:deviceId", requireAuth, async (req, res) => {
+    try {
+      const uid = req.user.uid;
+      const deviceId = String(req.params.deviceId || "").trim();
+      if (!/^[a-zA-Z0-9_\-]{4,128}$/.test(deviceId)) {
+        res.status(400).json({ ok: false, error: "Invalid device ID." });
+        return;
+      }
+      const removed = runtimeVault.removeFcmDevice(deviceId, uid);
+      if (!removed) {
+        res.status(404).json({ ok: false, error: "Registered push device not found." });
+        return;
+      }
+      const devices = runtimeVault.getFcmDevicesForOwner(uid).map((d) => d.record);
+      const status = await buildNotificationChannelStatus(uid, req.headers.authorization);
+      res.json({ ok: true, devices, status });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : "Failed to remove push device."
+      });
+    }
+  });
+  app.post("/api/notifications/test", requireAuth, enforceNotUnderMaintenance, async (req, res) => {
+    try {
+      const uid = req.user.uid;
+      const baseUrl = resolvePublicBaseUrl(req);
+      runtimeVault.setOwnerBaseUrl(uid, baseUrl);
+      const { channel } = req.body || {};
+      const targetChannel = channel === "telegram" || channel === "viber" || channel === "fcm" || channel === "all" ? channel : "all";
+      const report = await sendTestOwnerNotification({
+        ownerUid: uid,
+        channel: targetChannel,
+        baseUrl,
+        authHeader: req.headers.authorization
+      });
+      const status = await buildNotificationChannelStatus(uid, req.headers.authorization);
+      res.json({ ok: report.ok, results: report.results, status });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : "Failed to run notification test."
+      });
+    }
   });
   app.post("/api/bots/verify", requireAuth, enforceNotUnderMaintenance, async (req, res) => {
     try {
@@ -4524,7 +5734,26 @@ function createApp(hooks = {}) {
         platform,
         botName
       } = req.body;
-      const ownership = await assertStrictBotOwner(botId, req);
+      const cleanBotId = String(botId || "").trim();
+      const cleanPlatformUserId = String(platformUserId || "").trim();
+      const cleanMessageType = messageType === "image" || messageType === "audio" || messageType === "file" ? messageType : "text";
+      const cleanText = typeof text === "string" ? text.trim() : "";
+      if (!cleanBotId) {
+        res.status(400).json({ ok: false, error: "Bot ID is required to send a reply." });
+        return;
+      }
+      if (!cleanPlatformUserId) {
+        res.status(400).json({
+          ok: false,
+          error: "Customer platform user / chat ID is missing for this conversation."
+        });
+        return;
+      }
+      if (cleanMessageType === "text" && !cleanText) {
+        res.status(400).json({ ok: false, error: "Message text cannot be empty." });
+        return;
+      }
+      const ownership = await assertStrictBotOwner(cleanBotId, req);
       if (!ownership.allowed) {
         res.status(403).json({ ok: false, error: "Forbidden: Bot does not belong to your account." });
         return;
@@ -4533,8 +5762,19 @@ function createApp(hooks = {}) {
         res.status(400).json({ ok: false, error: "Unsafe or invalid media URL." });
         return;
       }
-      const entry = ownership.entry;
-      const plainToken = entry?.plainToken || (encryptedToken ? decryptToken(encryptedToken) : "");
+      let entry = ownership.entry;
+      let plainToken = entry?.plainToken || "";
+      if (!plainToken && encryptedToken) {
+        try {
+          plainToken = decryptToken(encryptedToken);
+        } catch {
+          res.status(400).json({
+            ok: false,
+            error: "Bot token could not be decrypted on server. Please re-enter the Bot Token in Bot Management."
+          });
+          return;
+        }
+      }
       const resolvedPlatform = entry?.bot.platform || platform;
       if (!plainToken || !resolvedPlatform) {
         res.status(400).json({
@@ -4544,33 +5784,40 @@ function createApp(hooks = {}) {
         return;
       }
       if (entry && entry.bot.status !== "connected") {
+        const fsBot = await fetchBotFromFirestore(cleanBotId, req.headers.authorization);
+        if (fsBot && fsBot.ownerUid === req.user.uid && fsBot.status === "connected") {
+          runtimeVault.setBot(fsBot, plainToken);
+          entry = runtimeVault.getBot(cleanBotId);
+        }
+      }
+      if (entry && entry.bot.status !== "connected") {
         res.status(400).json({
           ok: false,
           error: "Bot is currently disconnected. Connect the bot before sending messages."
         });
         return;
       }
-      const sendRes = resolvedPlatform === "telegram" ? await sendTelegramMessage(plainToken, platformUserId, {
-        messageType,
-        text,
+      const sendRes = resolvedPlatform === "telegram" ? await sendTelegramMessage(plainToken, cleanPlatformUserId, {
+        messageType: cleanMessageType,
+        text: cleanText,
         mediaUrl,
         fileName,
         localFilePath,
         fileBase64
-      }) : resolvedPlatform === "facebook" ? await sendFacebookMessage(entry?.bot.botPlatformId || "", plainToken, platformUserId, {
-        messageType,
-        text,
+      }) : resolvedPlatform === "facebook" ? await sendFacebookMessage(entry?.bot.botPlatformId || "", plainToken, cleanPlatformUserId, {
+        messageType: cleanMessageType,
+        text: cleanText,
         mediaUrl
-      }) : await sendViberMessage(plainToken, platformUserId, {
-        messageType,
-        text,
+      }) : await sendViberMessage(plainToken, cleanPlatformUserId, {
+        messageType: cleanMessageType,
+        text: cleanText,
         mediaUrl,
         fileName,
         fileSize,
         senderName: entry?.bot.name || botName || "FOREVER BOT"
       });
       if (!sendRes.ok) {
-        res.status(400).json({ ok: false, error: sendRes.error });
+        res.status(400).json({ ok: false, error: maskSensitiveText(sendRes.error || "Failed to send reply.") });
         return;
       }
       res.json({ ok: true, platformMessageId: sendRes.platformMessageId || "" });
@@ -4636,7 +5883,18 @@ function createApp(hooks = {}) {
         recentBroadcastKeys.set(scopedKey, Date.now());
       }
       const entry = ownership.entry;
-      const plainToken = entry?.plainToken || (encryptedToken ? decryptToken(encryptedToken) : "");
+      let plainToken = entry?.plainToken || "";
+      if (!plainToken && encryptedToken) {
+        try {
+          plainToken = decryptToken(encryptedToken);
+        } catch {
+          res.status(400).json({
+            ok: false,
+            error: "Bot token could not be decrypted on server. Please reconnect this bot in Bot Management."
+          });
+          return;
+        }
+      }
       const resolvedPlatform = entry?.bot.platform || platform;
       if (!plainToken || !resolvedPlatform) {
         res.status(400).json({ ok: false, error: "Bot is not connected in server vault." });
@@ -5210,6 +6468,187 @@ function createApp(hooks = {}) {
     });
     res.json({ ok: true });
   });
+  app.get("/api/admin/telegram-notifications", requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const [globalEnabled, fsUsers, fsBots] = await Promise.all([
+        getEffectiveTelegramNotifyGlobalEnabled(req.headers.authorization, true),
+        fetchAllUsersFromFirestore(req.headers.authorization),
+        fetchAllBotsTechnicalFromFirestore(req.headers.authorization)
+      ]);
+      const userMap = /* @__PURE__ */ new Map();
+      for (const u of fsUsers) {
+        if (u?.uid) {
+          runtimeVault.setUserProfile(u);
+          userMap.set(u.uid, u);
+        }
+      }
+      const botsByOwner = /* @__PURE__ */ new Map();
+      const seenBotIds = /* @__PURE__ */ new Set();
+      for (const b of fsBots) {
+        seenBotIds.add(b.id);
+        const list = botsByOwner.get(b.ownerUid) || [];
+        list.push(b);
+        botsByOwner.set(b.ownerUid, list);
+      }
+      for (const vb of runtimeVault.getAllBots()) {
+        if (seenBotIds.has(vb.bot.id)) continue;
+        const list = botsByOwner.get(vb.bot.ownerUid) || [];
+        list.push({
+          id: vb.bot.id,
+          ownerUid: vb.bot.ownerUid,
+          name: vb.bot.name,
+          platform: vb.bot.platform,
+          status: vb.bot.status,
+          botUsername: vb.bot.botUsername || ""
+        });
+        botsByOwner.set(vb.bot.ownerUid, list);
+      }
+      const configsByOwner = /* @__PURE__ */ new Map();
+      for (const cfg of runtimeVault.getAllNotificationConfigs()) {
+        configsByOwner.set(cfg.ownerUid, cfg);
+      }
+      const allUids = /* @__PURE__ */ new Set([
+        ...userMap.keys(),
+        ...configsByOwner.keys(),
+        ...botsByOwner.keys()
+      ]);
+      const users = [];
+      for (const uid of allUids) {
+        const profile = userMap.get(uid) || runtimeVault.getUserProfile(uid);
+        const cfg = configsByOwner.get(uid) || runtimeVault.getNotificationConfig(uid);
+        const ownerBots = (botsByOwner.get(uid) || []).filter(
+          (b) => b.platform === "telegram"
+        );
+        const connectedTgBots = ownerBots.filter((b) => b.status === "connected");
+        const selectedBot = cfg.telegramBotId && ownerBots.find((b) => b.id === cfg.telegramBotId) || connectedTgBots[0] || ownerBots[0];
+        const allowedByAdmin = typeof profile?.telegramNotifyAllowed === "boolean" ? profile.telegramNotifyAllowed : runtimeVault.getUserTelegramNotifyAllowed(uid);
+        const isLinked = Boolean(cfg.telegramChatId);
+        const telegramEnabled = Boolean(cfg.telegramEnabled);
+        const isUsing = Boolean(
+          globalEnabled && allowedByAdmin && telegramEnabled && isLinked && connectedTgBots.length > 0
+        );
+        const telemetry = runtimeVault.getTelegramNotifyTelemetry(uid);
+        users.push({
+          uid,
+          email: profile?.email || uid,
+          displayName: profile?.displayName || "",
+          planName: profile?.planName || "",
+          allowedByAdmin,
+          telegramEnabled,
+          isUsing,
+          isLinked,
+          telegramChatId: cfg.telegramChatId || "",
+          telegramUsername: cfg.telegramUsername || "",
+          deliveryBotId: selectedBot?.id || cfg.telegramBotId || "",
+          deliveryBotName: selectedBot?.name || telemetry.lastBotName || "",
+          connectedTelegramBots: connectedTgBots.length,
+          sentCount: telemetry.sentCount || 0,
+          lastSentAt: telemetry.lastSentAt || "",
+          lastError: telemetry.lastError || "",
+          updatedAtIso: cfg.updatedAtIso || ""
+        });
+      }
+      users.sort((a, b) => {
+        if (a.isUsing !== b.isUsing) return a.isUsing ? -1 : 1;
+        if (a.isLinked !== b.isLinked) return a.isLinked ? -1 : 1;
+        return a.email.localeCompare(b.email);
+      });
+      const summary = {
+        totalUsers: users.length,
+        activelyUsing: users.filter((u) => u.isUsing).length,
+        linkedCount: users.filter((u) => u.isLinked).length,
+        allowedCount: users.filter((u) => u.allowedByAdmin).length,
+        blockedCount: users.filter((u) => !u.allowedByAdmin).length
+      };
+      res.json({
+        ok: true,
+        globalEnabled,
+        summary,
+        users
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : "Failed to load Telegram notification policy overview."
+      });
+    }
+  });
+  app.post("/api/admin/telegram-notifications/global", requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const { enabled } = req.body || {};
+      if (typeof enabled !== "boolean") {
+        res.status(400).json({ ok: false, error: "enabled boolean is required." });
+        return;
+      }
+      const actorEmail = req.user.email || req.user.uid;
+      const saved = await saveNotificationPolicyToFirestore(
+        enabled,
+        actorEmail,
+        req.headers.authorization
+      );
+      if (!saved) {
+        res.status(500).json({
+          ok: false,
+          error: "Failed to save global notification policy to Firestore."
+        });
+        return;
+      }
+      runtimeVault.setTelegramOwnerNotifyGlobalEnabled(enabled);
+      invalidateNotificationPolicyCache();
+      emitAdminAudit(req, {
+        action: enabled ? "TG_OWNER_NOTIFY_GLOBAL_ENABLED" : "TG_OWNER_NOTIFY_GLOBAL_DISABLED",
+        targetType: "notification_policy",
+        targetId: "notifications",
+        summary: `Set global Telegram Owner Notifications to ${enabled ? "ALLOWED (ON)" : "PAUSED (OFF)"}`
+      });
+      res.json({ ok: true, globalEnabled: enabled });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : "Failed to update global Telegram notification policy."
+      });
+    }
+  });
+  app.post("/api/admin/telegram-notifications/users/:uid", requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const targetUid = String(req.params.uid || "").trim();
+      const { allowed } = req.body || {};
+      if (!targetUid || !/^[a-zA-Z0-9_\-]{3,128}$/.test(targetUid)) {
+        res.status(400).json({ ok: false, error: "Invalid user ID." });
+        return;
+      }
+      if (typeof allowed !== "boolean") {
+        res.status(400).json({ ok: false, error: "allowed boolean is required." });
+        return;
+      }
+      const saved = await updateUserTelegramNotifyAllowedInFirestore(
+        targetUid,
+        allowed,
+        req.headers.authorization
+      );
+      if (!saved) {
+        res.status(500).json({
+          ok: false,
+          error: "Failed to update user Telegram notification permission in Firestore."
+        });
+        return;
+      }
+      runtimeVault.setUserTelegramNotifyAllowed(targetUid, allowed);
+      const profile = runtimeVault.getUserProfile(targetUid);
+      emitAdminAudit(req, {
+        action: allowed ? "TG_OWNER_NOTIFY_USER_ALLOWED" : "TG_OWNER_NOTIFY_USER_DISABLED",
+        targetType: "notification_policy",
+        targetId: targetUid,
+        summary: `${allowed ? "Allowed" : "Disabled"} Telegram Owner Notifications for ${profile?.email || targetUid}`
+      });
+      res.json({ ok: true, uid: targetUid, allowed });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : "Failed to update user Telegram notification permission."
+      });
+    }
+  });
   app.post("/api/webhooks/telegram/:botId", async (req, res) => {
     const botId = String(req.params.botId || "").trim();
     const entry = await resolveBotEntry(botId);
@@ -5272,11 +6711,49 @@ function createApp(hooks = {}) {
           const message = body.message || {};
           const senderId = String(sender.id || "");
           if (!senderId) return;
+          runtimeVault.recordKnownViberSubscriber(
+            entry.bot.ownerUid,
+            entry.bot.id,
+            senderId,
+            String(sender.name || `Viber User ${senderId.slice(0, 6)}`),
+            String(sender.avatar || "")
+          );
           const vType = String(message.type || "text");
           let messageType = "text";
           let text = String(message.text || "");
           let mediaUrl = "";
           let fileName = "";
+          if (text) {
+            const linked = runtimeVault.consumeNotificationLinkCode(text, "viber");
+            if (linked && (!linked.botId || linked.botId === entry.bot.id)) {
+              const curCfg = runtimeVault.getNotificationConfig(linked.ownerUid);
+              const existingSubs = Array.isArray(curCfg.viberSubscribers) ? curCfg.viberSubscribers : [];
+              const dedupedSubs = [
+                ...existingSubs.filter(
+                  (s) => !(s.botId === entry.bot.id && s.subscriberId === senderId)
+                ),
+                {
+                  botId: entry.bot.id,
+                  subscriberId: senderId,
+                  label: String(sender.name || `Owner Viber (${senderId.slice(0, 6)})`),
+                  addedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+                }
+              ];
+              runtimeVault.setNotificationConfig(linked.ownerUid, {
+                ...curCfg,
+                viberEnabled: true,
+                viberBotId: curCfg.viberBotId || entry.bot.id,
+                viberUserId: curCfg.viberUserId || senderId,
+                viberSubscribers: dedupedSubs
+              });
+              await sendViberMessage(entry.plainToken, senderId, {
+                messageType: "text",
+                text: `ForeverBot linked! Real-time customer notifications will now arrive on your Viber account (${String(sender.name || senderId)}).`,
+                senderName: "ForeverBot Alert"
+              });
+              return;
+            }
+          }
           if (vType === "picture") {
             messageType = "image";
             mediaUrl = String(message.media || "");
@@ -5322,6 +6799,13 @@ function createApp(hooks = {}) {
           const user = body.user || {};
           const userId = String(user.id || "");
           if (!userId) return;
+          runtimeVault.recordKnownViberSubscriber(
+            entry.bot.ownerUid,
+            entry.bot.id,
+            userId,
+            String(user.name || "Viber Subscriber"),
+            String(user.avatar || "")
+          );
           await processIncomingMessagePipeline({
             bot: entry.bot,
             plainToken: entry.plainToken,
@@ -5877,7 +7361,14 @@ function createApp(hooks = {}) {
     const metaCfg = getMetaAppConfig();
     const rawBody = req.rawBody || JSON.stringify(req.body || {});
     const sigHeader = req.headers["x-hub-signature-256"];
-    if (metaCfg.appSecret && !verifyMetaWebhookSignature(rawBody, sigHeader, metaCfg.appSecret)) {
+    if (!metaCfg.appSecret) {
+      res.status(503).json({
+        ok: false,
+        error: "Meta Webhook disabled: META_APP_SECRET is not configured on the server."
+      });
+      return;
+    }
+    if (!verifyMetaWebhookSignature(rawBody, sigHeader, metaCfg.appSecret)) {
       emitSecurityEvent({
         type: "unauthorized_access",
         severity: "warning",

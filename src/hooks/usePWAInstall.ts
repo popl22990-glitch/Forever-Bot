@@ -38,22 +38,32 @@ export function usePWAInstall() {
     };
   }, []);
 
+  const [installError, setInstallError] = useState<string | null>(null);
+
   const install = async () => {
     if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
+    setInstallError(null);
+    try {
+      await deferredPrompt.prompt();
+      const { outcome } = await deferredPrompt.userChoice;
+      if (outcome === 'accepted') {
+        setIsInstalled(true);
+        setDeferredPrompt(null);
+        return true;
+      }
+      return false;
+    } catch (err) {
+      setInstallError(err instanceof Error ? err.message : 'Unable to open app install prompt.');
       setDeferredPrompt(null);
-      return true;
+      return false;
     }
-    return false;
   };
 
   return {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
     isIOS,
+    installError,
     install,
   };
 }

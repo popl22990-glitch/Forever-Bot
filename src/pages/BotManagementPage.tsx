@@ -35,6 +35,9 @@ export const BotManagementPage: React.FC = () => {
     subscriptionStatus,
     facebookStatus,
     facebookStatusLoading,
+    apiReachable,
+    apiStatusError,
+    checkApiReachability,
     syncMessagesNow,
     upsertBot,
     deleteBot,
@@ -347,7 +350,8 @@ export const BotManagementPage: React.FC = () => {
           token: token.trim() || undefined,
           encryptedToken: !token.trim() ? editingBot?.encryptedToken : undefined,
           syncMode,
-          webhookBaseUrl: settings.defaultWebhookBaseUrl || window.location.origin,
+          webhookBaseUrl:
+            settings.defaultWebhookBaseUrl || getApiBaseUrl() || window.location.origin,
         }),
       });
       const json = await parseApiJson<{
@@ -474,7 +478,8 @@ export const BotManagementPage: React.FC = () => {
           platform: bot.platform,
           encryptedToken: bot.encryptedToken,
           syncMode: bot.syncMode || (bot.platform === 'telegram' ? 'polling' : 'webhook'),
-          webhookBaseUrl: settings.defaultWebhookBaseUrl || window.location.origin,
+          webhookBaseUrl:
+            settings.defaultWebhookBaseUrl || getApiBaseUrl() || window.location.origin,
         }),
       });
       const json = await parseApiJson<{
@@ -615,6 +620,25 @@ export const BotManagementPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {apiReachable === false && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-950/35 px-4 py-3 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+            <span className="leading-relaxed">
+              {apiStatusError ||
+                'Backend API server is unreachable. Bot verification, incoming webhooks, and replies require an active backend URL (configure in General Settings → Backend API Server URL).'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void checkApiReachability()}
+            className="shrink-0 rounded-lg border border-rose-400/40 px-3 py-1.5 text-xs font-semibold text-rose-100 hover:bg-rose-900/40 cursor-pointer"
+          >
+            Retry Connection
+          </button>
+        </div>
+      )}
 
       {statusMsg && (
         <div

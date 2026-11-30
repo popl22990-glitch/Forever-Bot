@@ -11,7 +11,14 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { testConnection } from '../lib/firebase';
-import { getApiBaseUrl, parseApiJson, resolveApiUrl } from '../lib/apiClient';
+import {
+  getApiBaseUrl,
+  getApiBaseUrlOverride,
+  isFirebaseHostingOrigin,
+  parseApiJson,
+  resolveApiUrl,
+  setApiBaseUrlOverride,
+} from '../lib/apiClient';
 
 interface HealthStatus {
   ok: boolean;
@@ -34,6 +41,7 @@ export const GeneralSettingsPage: React.FC = () => {
     errorLogs,
     saveSettings,
     clearErrorLog,
+    checkApiReachability,
   } = useStore();
 
   const [platformName, setPlatformName] = useState(settings.platformName);
@@ -48,6 +56,10 @@ export const GeneralSettingsPage: React.FC = () => {
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [apiOverrideInput, setApiOverrideInput] = useState(() => getApiBaseUrlOverride() || getApiBaseUrl());
+  const [apiOverrideMsg, setApiOverrideMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
 
   useEffect(() => {
     setPlatformName(settings.platformName);
@@ -89,6 +101,41 @@ export const GeneralSettingsPage: React.FC = () => {
     });
     setSaving(false);
     setNotice('Administrator settings persisted to Firestore.');
+  };
+
+  const handleSaveApiOverride = async () => {
+    setApiOverrideMsg(null);
+    try {
+      const saved = setApiBaseUrlOverride(apiOverrideInput);
+      setApiOverrideInput(saved || getApiBaseUrl());
+      const ok = await checkApiReachability();
+      await runHealthCheck();
+      setApiOverrideMsg({
+        type: ok ? 'ok' : 'err',
+        text: ok
+          ? `Connected cleanly to Backend API (${saved || window.location.origin}).`
+          : `Saved URL (${saved || window.location.origin}), but /api/health could not be reached yet.`,
+      });
+    } catch (err) {
+      setApiOverrideMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Invalid Backend API URL.',
+      });
+    }
+  };
+
+  const handleResetApiOverride = async () => {
+    setApiOverrideMsg(null);
+    setApiBaseUrlOverride('');
+    setApiOverrideInput(getApiBaseUrl());
+    const ok = await checkApiReachability();
+    await runHealthCheck();
+    setApiOverrideMsg({
+      type: ok ? 'ok' : 'err',
+      text: ok
+        ? 'Restored default Backend API URL and verified connection.'
+        : 'Restored default Backend API URL (currently offline).',
+    });
   };
 
   const handleExportBackup = () => {
@@ -264,11 +311,55 @@ export const GeneralSettingsPage: React.FC = () => {
               </span>
             </div>
 
-            <div className="flex items-center justify-between py-1.5">
+            <div className="flex items-center justify-between py-1.5 border-b border-white/5">
               <span className="text-[#B8A8A3]">Connected Admin Sockets</span>
               <span className="font-mono text-[#FAF7F2] tabular-nums">
                 {health?.wsClients ?? 0}
               </span>
+            </div>
+
+            {/* Runtime Backend API Server URL Override (Helpful on Firebase Hosting & Phone PWA) */}
+            <div className="pt-2 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-[#FDE68A]">
+                  Backend API Server URL
+                </label>
+                {isFirebaseHostingOrigin() && (
+                  <span className="text-[10px] text-[#9C8B86]">Firebase Hosting Mode</span>
+                )}
+              </div>
+              <input
+                type="url"
+                value={apiOverrideInput}
+                onChange={(e) => setApiOverrideInput(e.target.value)}
+                placeholder="https://your-foreverbot-server.run.app (leave empty for same-origin)"
+                className="w-full rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs font-mono text-white placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveApiOverride}
+                  className="rounded-lg border border-[#D4AF37]/40 bg-[#1B0D12] px-3 py-1.5 text-[11px] font-semibold text-[#FDE68A] hover:bg-white/5 cursor-pointer"
+                >
+                  Save &amp; Test API URL
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetApiOverride}
+                  className="rounded-lg border border-white/15 bg-[#0B0608] px-3 py-1.5 text-[11px] text-[#C7B7B2] hover:text-white cursor-pointer"
+                >
+                  Reset Default
+                </button>
+              </div>
+              {apiOverrideMsg && (
+                <p
+                  className={`text-[11px] leading-relaxed ${
+                    apiOverrideMsg.type === 'ok' ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  {apiOverrideMsg.text}
+                </p>
+              )}
             </div>
           </div>
         </div>

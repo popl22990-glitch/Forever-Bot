@@ -28,22 +28,31 @@ const DATA_DIR = IS_SERVERLESS
   : path.resolve(process.cwd(), '.data');
 const VAULT_FILE = path.join(DATA_DIR, 'runtime-vault.json');
 
-export function getEncryptionSecret(): string {
+function getFallbackStaticSecret(): string {
   const firebaseConfig = getServerFirebaseConfig();
-  return (
-    process.env.TOKEN_ENCRYPTION_SECRET ||
-    process.env.GEMINI_API_KEY ||
-    `${firebaseConfig.apiKey}:${firebaseConfig.projectId}:forever-bot-vault-v1`
-  );
+  return `${firebaseConfig.apiKey}:${firebaseConfig.projectId}:forever-bot-vault-v1`;
 }
 
-function getEncryptionKey(): Buffer {
-  return crypto.createHash('sha256').update(getEncryptionSecret()).digest();
+export function getEncryptionSecret(): string {
+  return process.env.TOKEN_ENCRYPTION_SECRET || getFallbackStaticSecret();
+}
+
+function getKeyForSecret(secret: string): Buffer {
+  return crypto.createHash('sha256').update(secret).digest();
+}
+
+function getCandidateEncryptionSecrets(): string[] {
+  const candidates = [
+    getEncryptionSecret(),
+    process.env.GEMINI_API_KEY || '',
+    getFallbackStaticSecret(),
+  ].filter((s) => Boolean(s && s.trim()));
+  return Array.from(new Set(candidates));
 }
 
 export function encryptToken(plainToken: string): string {
   const iv = crypto.randomBytes(12);
-  const key = getEncryptionKey();
+  const key = getKeyForSecret(getEncryptionSecret());
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(plainToken, 'utf8'), cipher.final()]);
   const authTag = cipher.getAuthTag();
@@ -59,11 +68,20 @@ export function decryptToken(encryptedPayload: string): string {
   const iv = Buffer.from(ivHex, 'hex');
   const authTag = Buffer.from(authTagHex, 'hex');
   const encrypted = Buffer.from(dataHex, 'hex');
-  const key = getEncryptionKey();
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAuthTag(authTag);
-  const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
-  return decrypted.toString('utf8');
+
+  let lastErr: unknown;
+  for (const secret of getCandidateEncryptionSecrets()) {
+    try {
+      const key = getKeyForSecret(secret);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(authTag);
+      const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+      return decrypted.toString('utf8');
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Unable to decrypt token payload');
 }
 
 export function maskToken(token: string): string {
@@ -76,6 +94,7 @@ export interface ServerBotEntry {
   bot: BotRecord;
   plainToken: string;
   lastTelegramUpdateId?: number;
+  updatedAtMs?: number;
 }
 
 export interface PendingSyncEvent {
@@ -121,6 +140,13 @@ export interface NotificationLinkCodeEntry {
   expiresAtMs: number;
 }
 
+export interface TelegramNotifyTelemetry {
+  sentCount: number;
+  lastSentAt?: string;
+  lastError?: string;
+  lastBotName?: string;
+}
+
 interface PersistedVault {
   bots: Record<string, ServerBotEntry>;
   flows: Record<string, FlowRecord>;
@@ -139,6 +165,9 @@ interface PersistedVault {
   knownViberSubscribers?: Record<string, KnownViberSubscriberRecord[]>;
   ownerBaseUrls?: Record<string, string>;
   notifiedMessageKeys?: string[];
+  telegramOwnerNotifyGlobalEnabled?: boolean;
+  userTelegramNotifyOverrides?: Record<string, boolean>;
+  telegramNotifyStats?: Record<string, TelegramNotifyTelemetry>;
 }
 
 class RuntimeVault {
@@ -164,6 +193,9 @@ class RuntimeVault {
   private ownerBaseUrls = new Map<string, string>();
   private notifiedMessageKeys = new Set<string>();
   private notificationLinkCodes = new Map<string, NotificationLinkCodeEntry>();
+  private telegramOwnerNotifyGlobalEnabled = true;
+  private userTelegramNotifyOverrides = new Map<string, boolean>();
+  private telegramNotifyStats = new Map<string, TelegramNotifyTelemetry>();
 
   constructor() {
     this.loadFromDisk();
@@ -257,6 +289,26 @@ class RuntimeVault {
             this.notifiedMessageKeys.add(k);
           }
         }
+        if (typeof parsed.telegramOwnerNotifyGlobalEnabled === 'boolean') {
+          this.telegramOwnerNotifyGlobalEnabled = parsed.telegramOwnerNotifyGlobalEnabled;
+        }
+        if (parsed.userTelegramNotifyOverrides) {
+          for (const [uid, allowed] of Object.entries(parsed.userTelegramNotifyOverrides)) {
+            this.userTelegramNotifyOverrides.set(uid, allowed !== false);
+          }
+        }
+        if (parsed.telegramNotifyStats) {
+          for (const [uid, stat] of Object.entries(parsed.telegramNotifyStats)) {
+            if (stat && typeof stat === 'object') {
+              this.telegramNotifyStats.set(uid, {
+                sentCount: Number(stat.sentCount) || 0,
+                lastSentAt: stat.lastSentAt || undefined,
+                lastError: stat.lastError || undefined,
+                lastBotName: stat.lastBotName || undefined,
+              });
+            }
+          }
+        }
       }
     } catch (err) {
       console.error('Failed to load runtime vault from disk:', err);
@@ -284,6 +336,9 @@ class RuntimeVault {
         knownViberSubscribers: Object.fromEntries(this.knownViberSubscribers.entries()),
         ownerBaseUrls: Object.fromEntries(this.ownerBaseUrls.entries()),
         notifiedMessageKeys: Array.from(this.notifiedMessageKeys).slice(-2000),
+        telegramOwnerNotifyGlobalEnabled: this.telegramOwnerNotifyGlobalEnabled,
+        userTelegramNotifyOverrides: Object.fromEntries(this.userTelegramNotifyOverrides.entries()),
+        telegramNotifyStats: Object.fromEntries(this.telegramNotifyStats.entries()),
       };
       fs.writeFileSync(VAULT_FILE, JSON.stringify(data, null, 2), 'utf8');
     } catch (err) {
@@ -324,7 +379,19 @@ class RuntimeVault {
 
   setUserProfile(profile: UserProfileRecord) {
     if (!profile?.uid) return;
-    this.userProfiles.set(profile.uid, profile);
+    const prev = this.userProfiles.get(profile.uid);
+    const merged: UserProfileRecord = {
+      ...prev,
+      ...profile,
+      telegramNotifyAllowed:
+        typeof profile.telegramNotifyAllowed === 'boolean'
+          ? profile.telegramNotifyAllowed
+          : prev?.telegramNotifyAllowed ?? this.userTelegramNotifyOverrides.get(profile.uid),
+    };
+    this.userProfiles.set(profile.uid, merged);
+    if (typeof merged.telegramNotifyAllowed === 'boolean') {
+      this.userTelegramNotifyOverrides.set(profile.uid, merged.telegramNotifyAllowed);
+    }
     if (profile.sessionRevokedAfter) {
       const ms = Date.parse(profile.sessionRevokedAfter);
       if (Number.isFinite(ms)) {
@@ -437,6 +504,7 @@ class RuntimeVault {
       bot,
       plainToken,
       lastTelegramUpdateId: existing?.lastTelegramUpdateId,
+      updatedAtMs: Date.now(),
     });
     this.saveToDisk();
   }
@@ -456,6 +524,23 @@ class RuntimeVault {
   deleteBot(botId: string) {
     this.bots.delete(botId);
     this.saveToDisk();
+  }
+
+  reconcileOwnerBots(ownerUid: string, activeBotIds: string[], graceMs = 15000): number {
+    const activeSet = new Set(activeBotIds);
+    const now = Date.now();
+    let removed = 0;
+    for (const [id, entry] of this.bots.entries()) {
+      if (entry.bot.ownerUid !== ownerUid) continue;
+      if (activeSet.has(id)) continue;
+      if (entry.updatedAtMs && now - entry.updatedAtMs < graceMs) continue;
+      this.bots.delete(id);
+      removed += 1;
+    }
+    if (removed > 0) {
+      this.saveToDisk();
+    }
+    return removed;
   }
 
   setFacebookAccount(ownerUid: string, entry: ServerFacebookAccountEntry) {
@@ -796,6 +881,61 @@ class RuntimeVault {
       if (first) this.notifiedMessageKeys.delete(first);
     }
     this.saveToDisk();
+  }
+
+  isTelegramOwnerNotifyGlobalEnabled(): boolean {
+    return this.telegramOwnerNotifyGlobalEnabled !== false;
+  }
+
+  setTelegramOwnerNotifyGlobalEnabled(enabled: boolean) {
+    this.telegramOwnerNotifyGlobalEnabled = Boolean(enabled);
+    this.saveToDisk();
+  }
+
+  getUserTelegramNotifyAllowed(uid: string): boolean {
+    const profile = this.userProfiles.get(uid);
+    if (typeof profile?.telegramNotifyAllowed === 'boolean') {
+      return profile.telegramNotifyAllowed;
+    }
+    if (this.userTelegramNotifyOverrides.has(uid)) {
+      return this.userTelegramNotifyOverrides.get(uid) !== false;
+    }
+    return true;
+  }
+
+  setUserTelegramNotifyAllowed(uid: string, allowed: boolean) {
+    const clean = Boolean(allowed);
+    this.userTelegramNotifyOverrides.set(uid, clean);
+    const existing = this.userProfiles.get(uid);
+    if (existing) {
+      this.userProfiles.set(uid, { ...existing, telegramNotifyAllowed: clean });
+    }
+    this.saveToDisk();
+  }
+
+  getAllNotificationConfigs(): OwnerNotificationConfig[] {
+    return Array.from(this.notificationConfigs.values());
+  }
+
+  recordTelegramNotifyAttempt(
+    ownerUid: string,
+    result: { ok: boolean; error?: string; botName?: string }
+  ) {
+    if (!ownerUid) return;
+    const prev = this.telegramNotifyStats.get(ownerUid) || { sentCount: 0 };
+    const nowIso = new Date().toISOString();
+    const next: TelegramNotifyTelemetry = {
+      sentCount: result.ok ? (prev.sentCount || 0) + 1 : prev.sentCount || 0,
+      lastSentAt: result.ok ? nowIso : prev.lastSentAt,
+      lastError: result.ok ? '' : String(result.error || 'Delivery failed').slice(0, 260),
+      lastBotName: result.botName ? String(result.botName).slice(0, 120) : prev.lastBotName,
+    };
+    this.telegramNotifyStats.set(ownerUid, next);
+    this.saveToDisk();
+  }
+
+  getTelegramNotifyTelemetry(ownerUid: string): TelegramNotifyTelemetry {
+    return this.telegramNotifyStats.get(ownerUid) || { sentCount: 0 };
   }
 }
 

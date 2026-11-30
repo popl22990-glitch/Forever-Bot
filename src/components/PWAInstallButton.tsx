@@ -3,7 +3,7 @@ import { Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 export const PWAInstallButton: React.FC = () => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isIOS, installError, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
   if (isInstalled) {
@@ -14,7 +14,10 @@ export const PWAInstallButton: React.FC = () => {
     return (
       <button
         type="button"
-        onClick={() => void install()}
+        title={installError || 'Install ForeverBot App'}
+        onClick={() => {
+          void install();
+        }}
         className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#1B0D12] px-3 py-1.5 text-xs font-medium text-[#FDE68A] hover:bg-white/5 transition cursor-pointer whitespace-nowrap"
       >
         <Download className="w-3.5 h-3.5 text-[#D4AF37]" />

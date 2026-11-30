@@ -69,7 +69,15 @@ async function startServer() {
     if (pollingInFlight) return;
     pollingInFlight = true;
     try {
-      const entries = runtimeVault.getAllBots();
+      const entries = runtimeVault
+        .getAllBots()
+        .slice()
+        .sort((a, b) => {
+          const tA = a.updatedAtMs || Date.parse(a.bot.lastSyncAt || '') || 0;
+          const tB = b.updatedAtMs || Date.parse(b.bot.lastSyncAt || '') || 0;
+          return tB - tA;
+        });
+      const polledTokens = new Set<string>();
       for (const entry of entries) {
         if (
           entry.bot.platform === 'telegram' &&
@@ -77,6 +85,10 @@ async function startServer() {
           entry.bot.syncMode === 'polling' &&
           entry.plainToken
         ) {
+          if (polledTokens.has(entry.plainToken)) {
+            continue;
+          }
+          polledTokens.add(entry.plainToken);
           if (!runtimeVault.acquirePollLock(entry.bot.id, 8000)) {
             continue;
           }

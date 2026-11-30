@@ -32,6 +32,7 @@ import {
 } from '../lib/firebase';
 import {
   authFetch,
+  checkApiHealth,
   parseApiJson,
   prepareImageForAssetUpload,
   resetClientSessionId,
@@ -60,6 +61,7 @@ import type {
   AdminAuditLogRecord,
   AdminContactRecord,
   AdminTechnicalBotView,
+  AdminTelegramNotificationOverview,
   AppSettingsRecord,
   BankAccountRecord,
   BotRecord,
@@ -144,6 +146,13 @@ interface StoreContextValue {
   knownViberSubscribers: KnownViberSubscriberRecord[];
   wsConnected: boolean;
   audioUnlocked: boolean;
+  apiReachable: boolean | null;
+  apiStatusError: string;
+  checkApiReachability: () => Promise<boolean>;
+  adminTelegramNotifications: AdminTelegramNotificationOverview | null;
+  refreshAdminTelegramNotifications: () => Promise<AdminTelegramNotificationOverview | null>;
+  setGlobalTelegramNotifyEnabled: (enabled: boolean) => Promise<void>;
+  setUserTelegramNotifyAllowed: (uid: string, allowed: boolean) => Promise<void>;
   signOut: () => Promise<void>;
   unlockAudio: () => Promise<boolean>;
   syncMessagesNow: () => Promise<{ processedCount: number; pendingCount: number }>;
@@ -341,6 +350,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [knownViberSubscribers, setKnownViberSubscribers] = useState<KnownViberSubscriberRecord[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
+  const [apiReachable, setApiReachable] = useState<boolean | null>(null);
+  const [apiStatusError, setApiStatusError] = useState('');
+  const [adminTelegramNotifications, setAdminTelegramNotifications] =
+    useState<AdminTelegramNotificationOverview | null>(null);
 
   const workspaceUid = user?.uid || '';
   const isSuperAdmin = user?.email?.toLowerCase() === SUPER_ADMIN_EMAIL;
@@ -369,6 +382,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   userProfileRef.current = userProfile;
   const workspaceUidRef = useRef(workspaceUid);
   workspaceUidRef.current = workspaceUid;
+  const [botsLoaded, setBotsLoaded] = useState(false);
+  const botsLoadedRef = useRef(false);
   const initialMessagesLoadedRef = useRef(false);
   const initialPaymentsLoadedRef = useRef(false);
   const prevPaymentStatusMapRef = useRef<Map<string, string>>(new Map());
@@ -486,6 +501,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setUserSessions([]);
         setAdminAuditLogs([]);
         setBots([]);
+        setBotsLoaded(false);
+        botsLoadedRef.current = false;
         setCustomers([]);
         setMessages([]);
         setBroadcasts([]);
@@ -497,6 +514,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setFcmDevices([]);
         setNotificationStatus(null);
         setKnownViberSubscribers([]);
+        setAdminTelegramNotifications(null);
         initialMessagesLoadedRef.current = false;
         initialPaymentsLoadedRef.current = false;
         prevPaymentStatusMapRef.current.clear();
@@ -881,11 +899,64 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [authReady, user, isSuperAdmin]);
 
+  const checkApiReachability = useCallback(async () => {
+    const res = await checkApiHealth();
+    setApiReachable(res.ok);
+    setApiStatusError(res.ok ? '' : res.error || 'Backend API server unavailable.');
+    return res.ok;
+  }, []);
+
+  useEffect(() => {
+    void checkApiReachability();
+    const timer = setInterval(() => {
+      void checkApiReachability();
+    }, 45_000);
+    const onOnline = () => {
+      void checkApiReachability();
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [checkApiReachability]);
+
+  const refreshAdminTelegramNotifications = useCallback(async () => {
+    if (!isAdminRef.current) return null;
+    try {
+      const res = await authFetch('/api/admin/telegram-notifications');
+      if (!res.ok) return null;
+      const data = await parseApiJson<
+        { ok?: boolean } & Partial<AdminTelegramNotificationOverview>
+      >(res);
+      if (data.ok && Array.isArray(data.users) && data.summary) {
+        const overview: AdminTelegramNotificationOverview = {
+          globalEnabled: data.globalEnabled !== false,
+          summary: data.summary,
+          users: data.users,
+        };
+        setAdminTelegramNotifications(overview);
+        return overview;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     if (!authReady || !user || !isAdmin) return;
     void refreshAdminBots();
     void refreshAdminSecurityData();
-  }, [authReady, user, isAdmin, refreshAdminBots, refreshAdminSecurityData]);
+    void refreshAdminTelegramNotifications();
+  }, [
+    authReady,
+    user,
+    isAdmin,
+    refreshAdminBots,
+    refreshAdminSecurityData,
+    refreshAdminTelegramNotifications,
+  ]);
 
   const persistPendingSyncEvent = useCallback(
     async (evt: PendingSyncEvent, playSound: boolean) => {
@@ -896,8 +967,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const customerId = String(p.customerId);
         const botId = String(p.botId);
         const platform = p.platform as Platform;
-        const platformUserId = String(p.platformUserId);
-        const platformName = String(p.platformName || 'Customer');
+        const platformUserId = String(p.platformUserId || '').slice(0, 256);
+        const platformName = (String(p.platformName || '').trim() || 'Customer').slice(0, 160);
+        const avatarUrl = String(p.avatarUrl || '').slice(0, 1024);
+        const username = String(p.username || '').slice(0, 128);
         const text = String(p.text || '');
         const timestampIso = String(p.timestampIso || new Date().toISOString());
 
@@ -915,8 +988,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               platformUserId,
               platformName,
               displayName: platformName,
-              avatarUrl: String(p.avatarUrl || ''),
-              username: String(p.username || ''),
+              avatarUrl,
+              username,
               isSubscribed: true,
               lastMessageText: text.slice(0, 1900),
               lastMessageAt: timestampIso,
@@ -929,8 +1002,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           } else {
             await updateDoc(custRef, {
               platformName,
-              avatarUrl: String(p.avatarUrl || ''),
-              username: String(p.username || ''),
+              avatarUrl,
+              username,
               isSubscribed: true,
               lastMessageText: text.slice(0, 1900),
               lastMessageAt: timestampIso,
@@ -942,8 +1015,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         } else {
           await updateDoc(custRef, {
             platformName,
-            avatarUrl: String(p.avatarUrl || ''),
-            username: String(p.username || ''),
+            avatarUrl,
+            username,
             isSubscribed: true,
             lastMessageText: text.slice(0, 1900),
             lastMessageAt: timestampIso,
@@ -961,13 +1034,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           botId,
           platform,
           platformUserId,
-          platformMessageId: String(p.platformMessageId || ''),
+          platformMessageId: String(p.platformMessageId || '').slice(0, 256),
           direction: 'incoming',
           senderType: 'customer',
           messageType: (p.messageType as MessageRecord['messageType']) || 'text',
           text: text.slice(0, 4000),
-          mediaUrl: String(p.mediaUrl || ''),
-          fileName: String(p.fileName || ''),
+          mediaUrl: String(p.mediaUrl || '').slice(0, 1024),
+          fileName: String(p.fileName || '').slice(0, 256),
           status: 'received',
           errorMessage: '',
           timestampIso,
@@ -1000,16 +1073,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           customerId: String(p.customerId),
           botId: String(p.botId),
           platform: p.platform as Platform,
-          platformUserId: String(p.platformUserId),
-          platformMessageId: String(p.platformMessageId || ''),
+          platformUserId: String(p.platformUserId || '').slice(0, 256),
+          platformMessageId: String(p.platformMessageId || '').slice(0, 256),
           direction: 'outgoing',
           senderType: (p.senderType as MessageRecord['senderType']) || 'flow',
           messageType: (p.messageType as MessageRecord['messageType']) || 'text',
           text: String(p.text || '').slice(0, 4000),
-          mediaUrl: String(p.mediaUrl || ''),
-          fileName: String(p.fileName || ''),
+          mediaUrl: String(p.mediaUrl || '').slice(0, 1024),
+          fileName: String(p.fileName || '').slice(0, 256),
           status: (p.status as MessageRecord['status']) || 'sent',
-          errorMessage: String(p.errorMessage || ''),
+          errorMessage: String(p.errorMessage || '').slice(0, 1000),
           timestampIso: String(p.timestampIso || new Date().toISOString()),
           createdAt: serverTimestamp(),
         });
@@ -1046,6 +1119,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const unsubBots = onSnapshot(
       query(collection(db, 'bots'), ...ownerFilter),
       (snap) => {
+        botsLoadedRef.current = true;
+        setBotsLoaded(true);
         setBots(snap.docs.map((d) => d.data() as BotRecord));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'bots')
@@ -1214,6 +1289,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             bots: botsRef.current,
             flows: flowsRef.current,
             userProfile: userProfileRef.current || undefined,
+            authoritativeBots: botsLoadedRef.current,
           }),
         });
         if (!res.ok) return;
@@ -1248,6 +1324,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     user,
     isAdmin,
     maintenanceConfig.enabled,
+    botsLoaded,
     botsSyncSignature,
     userProfile?.expiresAt,
     persistPendingSyncEvent,
@@ -1280,10 +1357,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (!didOpen) {
             failedWithoutOpen += 1;
           }
-          if (failedWithoutOpen >= 2) {
-            return;
-          }
-          reconnectTimer = setTimeout(connect, 3000);
+          const delayMs = Math.min(30_000, 3000 * Math.pow(2, Math.min(failedWithoutOpen, 4)));
+          reconnectTimer = setTimeout(connect, delayMs);
         };
         ws.onmessage = async (event) => {
           try {
@@ -1397,9 +1472,26 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     };
 
+    const handleWakeReconnect = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        failedWithoutOpen = 0;
+        void connect();
+      }
+    };
+
     connect();
+    window.addEventListener('online', handleWakeReconnect);
+    document.addEventListener('visibilitychange', handleWakeReconnect);
     return () => {
       disposed = true;
+      window.removeEventListener('online', handleWakeReconnect);
+      document.removeEventListener('visibilitychange', handleWakeReconnect);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
@@ -1463,9 +1555,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [persistPendingSyncEvent]);
 
-  // Background polling & pending event drain whenever WebSocket is unavailable
+  // Background polling & safety pending-event drain (fast 3.5s when WS disconnected, 15s safety drain when WS active)
   useEffect(() => {
-    if (!authReady || !user || wsConnected) return;
+    if (!authReady || !user) return;
     if (maintenanceConfig.enabled && !isAdmin) return;
     let active = true;
     let inFlight = false;
@@ -1482,12 +1574,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     };
 
+    const handleWakeSync = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void runPoll();
+    };
+
     void runPoll();
-    const timer = setInterval(runPoll, 3500);
+    const intervalMs = wsConnected ? 15_000 : 3500;
+    const timer = setInterval(runPoll, intervalMs);
+    window.addEventListener('online', handleWakeSync);
+    document.addEventListener('visibilitychange', handleWakeSync);
 
     return () => {
       active = false;
       clearInterval(timer);
+      window.removeEventListener('online', handleWakeSync);
+      document.removeEventListener('visibilitychange', handleWakeSync);
     };
   }, [authReady, user, isAdmin, maintenanceConfig.enabled, wsConnected, syncMessagesNow]);
 
@@ -1778,16 +1880,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         customerId: msg.customerId,
         botId: msg.botId,
         platform: msg.platform,
-        platformUserId: msg.platformUserId,
-        platformMessageId: msg.platformMessageId || '',
+        platformUserId: (msg.platformUserId || '').slice(0, 256),
+        platformMessageId: (msg.platformMessageId || '').slice(0, 256),
         direction: msg.direction,
         senderType: msg.senderType,
         messageType: msg.messageType,
         text: (msg.text || '').slice(0, 4000),
-        mediaUrl: msg.mediaUrl || '',
-        fileName: msg.fileName || '',
+        mediaUrl: (msg.mediaUrl || '').slice(0, 1024),
+        fileName: (msg.fileName || '').slice(0, 256),
         status: msg.status,
-        errorMessage: msg.errorMessage || '',
+        errorMessage: (msg.errorMessage || '').slice(0, 1000),
         timestampIso: msg.timestampIso || new Date().toISOString(),
         createdAt: serverTimestamp(),
       });
@@ -1797,7 +1899,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         lastMessageAt: msg.timestampIso || new Date().toISOString(),
         unreadCount: 0,
         updatedAt: serverTimestamp(),
-      });
+      }).catch(() => {});
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `messages/${msg.id}`);
     }
@@ -1976,11 +2078,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           (s.viberNotifySubscribers && s.viberNotifySubscribers.length > 0) ||
           Boolean(s.viberNotifyUserId);
 
+        const tgAllowedByPolicy =
+          data.status?.telegram?.allowedByAdmin !== false &&
+          data.status?.telegram?.globalEnabled !== false;
+
         if (!serverHasTargets && firestoreHasTargets) {
           const restoredRes = await authFetch('/api/notifications/config', {
             method: 'POST',
             body: JSON.stringify({
-              telegramEnabled: Boolean(s.telegramNotifyEnabled),
+              telegramEnabled: Boolean(s.telegramNotifyEnabled) && tgAllowedByPolicy,
               telegramChatId: s.telegramNotifyChatId || '',
               telegramBotId: s.telegramNotifyBotId || '',
               telegramUsername: s.telegramNotifyUsername || '',
@@ -2728,6 +2834,43 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [refreshAdminSecurityData]
   );
 
+  const setGlobalTelegramNotifyEnabled = useCallback(
+    async (enabled: boolean) => {
+      const res = await authFetch('/api/admin/telegram-notifications/global', {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      });
+      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Failed to update global Telegram owner notification policy.');
+      }
+      await Promise.all([refreshAdminTelegramNotifications(), refreshNotificationConfig()]);
+    },
+    [refreshAdminTelegramNotifications, refreshNotificationConfig]
+  );
+
+  const setUserTelegramNotifyAllowed = useCallback(
+    async (uid: string, allowed: boolean) => {
+      const res = await authFetch(
+        `/api/admin/telegram-notifications/users/${encodeURIComponent(uid)}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ allowed }),
+        }
+      );
+      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Failed to update user Telegram owner notification access.');
+      }
+      const tasks: Array<Promise<unknown>> = [refreshAdminTelegramNotifications()];
+      if (uid === workspaceUidRef.current) {
+        tasks.push(refreshNotificationConfig());
+      }
+      await Promise.all(tasks);
+    },
+    [refreshAdminTelegramNotifications, refreshNotificationConfig]
+  );
+
   const updateUserSubscription = useCallback(
     async (
       targetUid: string,
@@ -3016,6 +3159,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       knownViberSubscribers,
       wsConnected,
       audioUnlocked,
+      apiReachable,
+      apiStatusError,
+      checkApiReachability,
+      adminTelegramNotifications,
+      refreshAdminTelegramNotifications,
+      setGlobalTelegramNotifyEnabled,
+      setUserTelegramNotifyAllowed,
       signOut,
       unlockAudio,
       syncMessagesNow,
@@ -3109,6 +3259,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       knownViberSubscribers,
       wsConnected,
       audioUnlocked,
+      apiReachable,
+      apiStatusError,
+      checkApiReachability,
+      adminTelegramNotifications,
+      refreshAdminTelegramNotifications,
+      setGlobalTelegramNotifyEnabled,
+      setUserTelegramNotifyAllowed,
       signOut,
       unlockAudio,
       syncMessagesNow,

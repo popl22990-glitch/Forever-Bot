@@ -33,6 +33,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
     messages,
     subscriptionStatus,
     pricingConfig,
+    apiReachable,
+    apiStatusError,
+    checkApiReachability,
     syncMessagesNow,
     renameCustomer,
     markCustomerRead,
@@ -67,6 +70,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
   } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [savingNoteMsgId, setSavingNoteMsgId] = useState<string | null>(null);
   const [savedNoteMsgId, setSavedNoteMsgId] = useState<string | null>(null);
 
@@ -95,15 +99,36 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
     });
   }, [customers, searchTerm, platformFilter, botFilter]);
 
+  const [fallbackBotId, setFallbackBotId] = useState<string>('');
+
   const activeCustomer = useMemo(
     () => customers.find((c) => c.id === selectedCustomerId) || null,
     [customers, selectedCustomerId]
   );
 
-  const activeBot = useMemo(
+  const exactBot = useMemo(
     () => (activeCustomer ? bots.find((b) => b.id === activeCustomer.botId) || null : null),
     [bots, activeCustomer]
   );
+
+  const samePlatformBots = useMemo(
+    () => (activeCustomer ? bots.filter((b) => b.platform === activeCustomer.platform) : []),
+    [bots, activeCustomer]
+  );
+
+  const activeBot = useMemo(() => {
+    if (!activeCustomer) return null;
+    if (exactBot) return exactBot;
+    if (fallbackBotId) {
+      const chosen = samePlatformBots.find((b) => b.id === fallbackBotId);
+      if (chosen) return chosen;
+    }
+    return (
+      samePlatformBots.find((b) => b.status === 'connected') ||
+      samePlatformBots[0] ||
+      null
+    );
+  }, [activeCustomer, exactBot, fallbackBotId, samePlatformBots]);
 
   const customerMessages = useMemo(() => {
     if (!activeCustomer) return [];
@@ -119,6 +144,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
     setVisibleCount(PAGE_SIZE);
     setEditingName(false);
     setSendError(null);
+    setFallbackBotId('');
     if (activeCustomer && activeCustomer.unreadCount > 0) {
       markCustomerRead(activeCustomer.id).catch(() => {});
     }
@@ -217,12 +243,24 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
 
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCustomer || !activeBot) return;
+    if (!activeCustomer) {
+      setSendError('Please select a customer conversation first.');
+      return;
+    }
     if (!subscriptionStatus.active) {
       setSendError(subscriptionStatus.reason);
       return;
     }
-    if (!replyText.trim() && !pendingAttachment) return;
+    if (!activeBot) {
+      setSendError(
+        `No ${activeCustomer.platform} bot was found for this conversation (original bot ID: ${activeCustomer.botId}). Please connect a ${activeCustomer.platform} bot in Bot Management.`
+      );
+      return;
+    }
+    if (!replyText.trim() && !pendingAttachment) {
+      setSendError('Please enter a message or attach a file before clicking Send.');
+      return;
+    }
 
     if (activeBot.status !== 'connected') {
       setSendError(
@@ -266,6 +304,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
         error?: string;
       }>(res);
 
+      const delivered = Boolean(res.ok && json.ok);
+      const errMsg = !delivered
+        ? json.error || `Message failed to deliver (HTTP ${res.status}).`
+        : '';
+
       const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const record: MessageRecord = {
         id: msgId,
@@ -281,28 +324,37 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
         text: textPayload || (pendingAttachment ? `[${msgType}: ${pendingAttachment.fileName}]` : ''),
         mediaUrl: pendingAttachment?.url || '',
         fileName: pendingAttachment?.fileName || '',
-        status: json.ok ? 'sent' : 'failed',
-        errorMessage: json.error || '',
+        status: delivered ? 'sent' : 'failed',
+        errorMessage: errMsg,
         timestampIso: new Date().toISOString(),
       };
 
-      await saveMessage(record);
-
-      if (!json.ok) {
-        setSendError(json.error || 'Message failed to deliver.');
-        await logError(
+      if (!delivered) {
+        setSendError(errMsg);
+        void saveMessage(record).catch((saveErr) => {
+          console.warn('Could not persist failed outgoing message record:', saveErr);
+        });
+        void logError(
           activeBot.platform === 'viber'
             ? 'viber_api'
             : activeBot.platform === 'facebook'
             ? 'facebook_api'
             : 'telegram_api',
           `Failed reply to ${activeCustomer.displayName}`,
-          json.error || '',
+          errMsg,
           activeBot.id
-        );
+        ).catch(() => {});
       } else {
         setReplyText('');
         setPendingAttachment(null);
+        try {
+          await saveMessage(record);
+        } catch (saveErr) {
+          console.warn('Message sent, but failed saving chat history to Firestore:', saveErr);
+          setSendError(
+            'Message was delivered to the customer, but saving chat history encountered a database error.'
+          );
+        }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to send reply';
@@ -313,7 +365,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
   };
 
   return (
-    <div className="h-[calc(100vh-140px)] min-h-[540px] rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+    <div className="h-[calc(100dvh-130px)] min-h-[420px] rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] overflow-hidden grid grid-cols-1 lg:grid-cols-12">
       {/* Left Conversation Directory */}
       <div
         className={`lg:col-span-4 border-b lg:border-b-0 lg:border-r border-white/10 flex flex-col min-h-0 ${
@@ -337,8 +389,14 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
               disabled={syncing}
               onClick={async () => {
                 setSyncing(true);
+                setSyncError(null);
                 try {
                   await syncMessagesNow();
+                  await checkApiReachability();
+                } catch (err) {
+                  setSyncError(
+                    err instanceof Error ? err.message : 'Failed to sync customer messages.'
+                  );
                 } finally {
                   setSyncing(false);
                 }
@@ -350,6 +408,26 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
             </button>
           </div>
+
+          {(apiReachable === false || syncError) && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-950/35 px-3 py-2 text-[11px] text-rose-200 flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-400" />
+                <span className="leading-relaxed">
+                  {syncError ||
+                    apiStatusError ||
+                    'Backend API server is unreachable. Check Backend API Server URL in General Settings.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void checkApiReachability()}
+                className="shrink-0 rounded border border-rose-400/40 px-2 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-900/40 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0608] border border-white/10">
@@ -485,7 +563,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
         ) : (
           <>
             {/* Customer Profile Header */}
-            <div className="p-4 border-b border-white/10 bg-[#140A0D] flex flex-wrap items-center justify-between gap-3">
+            <div className="p-3 sm:p-4 border-b border-white/10 bg-[#140A0D] flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
@@ -608,7 +686,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
             </div>
 
             {/* Messages Timeline */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-6 space-y-4">
               {customerMessages.length > visibleCount && (
                 <div className="text-center">
                   <button
@@ -731,7 +809,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
             {/* Reply Composer */}
             <form
               onSubmit={handleSendReply}
-              className="p-4 border-t border-white/10 bg-[#140A0D] space-y-3"
+              className="p-3 sm:p-4 border-t border-white/10 bg-[#140A0D] space-y-2.5 sm:space-y-3 shrink-0"
             >
               {!subscriptionStatus.active && (
                 <div className="rounded-xl border border-red-500/40 bg-red-950/40 px-3.5 py-2.5 text-xs text-red-100 space-y-1.5">
@@ -750,6 +828,41 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                 </div>
               )}
 
+              {!exactBot && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+                    <span>
+                      {activeBot
+                        ? `Original bot channel was replaced — replying via "${activeBot.name}".`
+                        : `Original ${activeCustomer.platform} bot (${activeCustomer.botId}) was removed. Connect a ${activeCustomer.platform} bot in Bot Management to reply.`}
+                    </span>
+                  </div>
+                  {samePlatformBots.length > 1 && (
+                    <select
+                      value={activeBot?.id || ''}
+                      onChange={(e) => setFallbackBotId(e.target.value)}
+                      className="rounded border border-amber-400/40 bg-[#0B0608] px-2 py-1 text-xs text-[#FDE68A] focus:outline-none"
+                    >
+                      {samePlatformBots.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name} ({b.status})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+
+              {activeBot && activeBot.status !== 'connected' && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+                  <span>
+                    Bot &quot;{activeBot.name}&quot; is currently {activeBot.status}. Reconnect it in Bot Management before sending.
+                  </span>
+                </div>
+              )}
+
               {activeCustomer.platform === 'facebook' && (() => {
                 const ms = activeCustomer.lastIncomingAt ? Date.parse(activeCustomer.lastIncomingAt) : NaN;
                 const within24h = Number.isFinite(ms) && (Date.now() - ms) <= 24 * 60 * 60 * 1000 && ms <= Date.now();
@@ -763,6 +876,24 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                   </div>
                 );
               })()}
+
+              {apiReachable === false && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+                    <span className="truncate">
+                      Backend API server unavailable — outgoing replies &amp; incoming sync may fail until reconnected (check General Settings → Backend API URL).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void checkApiReachability()}
+                    className="shrink-0 rounded border border-amber-400/40 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-900/40 cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
 
               {sendError && (
                 <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200 flex items-center gap-2">
@@ -793,14 +924,15 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                 onChange={handleFileChange}
               />
 
-              <div className="flex items-end gap-2">
-                <div className="flex items-center gap-1 shrink-0">
+              <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     disabled={!subscriptionStatus.active || uploading}
                     onClick={() => triggerFilePicker('image')}
                     title="Attach image"
-                    className="p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    aria-label="Attach image"
+                    className="p-2 sm:p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <ImageIcon className="w-4 h-4" />
                   </button>
@@ -809,7 +941,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     disabled={!subscriptionStatus.active || uploading}
                     onClick={() => triggerFilePicker('audio')}
                     title="Attach audio"
-                    className="p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    aria-label="Attach audio"
+                    className="p-2 sm:p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Music className="w-4 h-4" />
                   </button>
@@ -818,46 +951,49 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     disabled={!subscriptionStatus.active || uploading}
                     onClick={() => triggerFilePicker('file')}
                     title="Attach file"
-                    className="p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    aria-label="Attach file"
+                    className="p-2 sm:p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Paperclip className="w-4 h-4" />
                   </button>
                 </div>
 
-                <textarea
-                  rows={1}
-                  disabled={!subscriptionStatus.active}
-                  value={replyText}
-                  onChange={(e) => setReplyText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSendReply(e);
+                <div className="flex items-end gap-2 flex-1 min-w-0">
+                  <textarea
+                    rows={1}
+                    disabled={!subscriptionStatus.active}
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        handleSendReply(e);
+                      }
+                    }}
+                    placeholder={
+                      !subscriptionStatus.active
+                        ? 'သက်တမ်းရက်ပြည့်သွားပါသဖြင့် စာပြန်၍မရတော့ပါ...'
+                        : uploading
+                        ? 'Uploading attachment...'
+                        : `Reply to ${activeCustomer.displayName} via ${activeCustomer.platform}...`
                     }
-                  }}
-                  placeholder={
-                    !subscriptionStatus.active
-                      ? 'သက်တမ်းရက်ပြည့်သွားပါသဖြင့် စာပြန်၍မရတော့ပါ...'
-                      : uploading
-                      ? 'Uploading attachment...'
-                      : `Reply to ${activeCustomer.displayName} via ${activeCustomer.platform}...`
-                  }
-                  className="flex-1 resize-none rounded-lg border border-white/10 bg-[#0B0608] px-3.5 py-2.5 text-sm text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none disabled:opacity-50"
-                />
+                    className="flex-1 min-w-0 w-full resize-none rounded-lg border border-white/10 bg-[#0B0608] px-3.5 py-2.5 text-sm text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none disabled:opacity-50"
+                  />
 
-                <button
-                  type="submit"
-                  disabled={
-                    !subscriptionStatus.active ||
-                    sending ||
-                    uploading ||
-                    (!replyText.trim() && !pendingAttachment)
-                  }
-                  className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2.5 text-sm font-semibold text-white hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>{sending ? 'Sending' : 'Send'}</span>
-                </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      !subscriptionStatus.active ||
+                      sending ||
+                      uploading ||
+                      (!replyText.trim() && !pendingAttachment)
+                    }
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2.5 text-sm font-semibold text-white hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>{sending ? 'Sending' : 'Send'}</span>
+                  </button>
+                </div>
               </div>
             </form>
           </>

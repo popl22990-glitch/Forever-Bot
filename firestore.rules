@@ -56,7 +56,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'email', 'displayName', 'photoURL', 'role', 'planName', 'planStartDate',
           'expiresAt', 'isLifetime', 'maxBots', 'maxViberBots', 'maxTelegramBots', 'maxFacebookPages',
-          'lastPaymentStatus', 'sessionRevokedAfter', 'note', 'lastLoginAt', 'createdAt', 'updatedAt'
+          'lastPaymentStatus', 'telegramNotifyAllowed', 'sessionRevokedAfter', 'note', 'lastLoginAt', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
@@ -72,6 +72,7 @@ service cloud.firestore {
         && (!('maxTelegramBots' in data) || (data.maxTelegramBots is int && data.maxTelegramBots >= 0 && data.maxTelegramBots <= 50))
         && (!('maxFacebookPages' in data) || (data.maxFacebookPages is int && data.maxFacebookPages >= 0 && data.maxFacebookPages <= 50))
         && (!('lastPaymentStatus' in data) || (data.lastPaymentStatus in ['none', 'pending', 'approved', 'rejected']))
+        && (!('telegramNotifyAllowed' in data) || data.telegramNotifyAllowed is bool)
         && (!('sessionRevokedAfter' in data) || (data.sessionRevokedAfter is string && data.sessionRevokedAfter.size() <= 64))
         && (!('note' in data) || (data.note is string && data.note.size() <= 500))
         && (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 64))
@@ -141,6 +142,16 @@ service cloud.firestore {
         && (!('telegramContact' in data) || (data.telegramContact is string && data.telegramContact.size() <= 256))
         && (!('startTime' in data) || (data.startTime is string && data.startTime.size() <= 64))
         && (!('expectedEndTime' in data) || (data.expectedEndTime is string && data.expectedEndTime.size() <= 64))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254))
+        && (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationPolicy(data) {
+      return data.keys().hasAll(['id', 'telegramOwnerNotificationsEnabled', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'telegramOwnerNotificationsEnabled', 'updatedBy', 'updatedAtIso', 'updatedAt'])
+        && isValidId(data.id)
+        && data.telegramOwnerNotificationsEnabled is bool
         && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 254))
         && (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64))
         && data.updatedAt is timestamp;
@@ -279,7 +290,7 @@ service cloud.firestore {
         && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
         && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 254
         && data.action is string && data.action.size() >= 1 && data.action.size() <= 120
-        && data.targetType in ['user', 'payment', 'bank', 'subscription', 'contact', 'bot_health', 'security', 'maintenance', 'system']
+        && data.targetType in ['user', 'payment', 'bank', 'subscription', 'contact', 'bot_health', 'security', 'maintenance', 'notification_policy', 'system']
         && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128))
         && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600
         && data.createdAtIso is string && data.createdAtIso.size() <= 64
@@ -520,9 +531,9 @@ service cloud.firestore {
       allow get: if true;
     }
 
-    // Public pricing & maintenance config
+    // Public pricing, maintenance, & admin notification policy config
     match /platform_config/{configId} {
-      allow get: if isValidId(configId) && (configId in ['pricing', 'maintenance'] || isAdmin());
+      allow get: if isValidId(configId) && (configId in ['pricing', 'maintenance'] || (configId == 'notifications' && isSignedIn()) || isAdmin());
       allow list: if isBootstrappedAdmin();
       allow create: if isValidId(configId)
         && isAdmin()
@@ -530,7 +541,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (configId == 'pricing' && isValidPricingConfig(incoming())) ||
-          (configId == 'maintenance' && isValidMaintenanceConfig(incoming()))
+          (configId == 'maintenance' && isValidMaintenanceConfig(incoming())) ||
+          (configId == 'notifications' && isValidNotificationPolicy(incoming()))
         );
       allow update: if isValidId(configId)
         && isAdmin()
@@ -545,6 +557,9 @@ service cloud.firestore {
             'buttonText', 'buttonLink', 'buttonColor', 'buttonAction', 'backgroundColor',
             'backgroundImageUrl', 'textColor', 'viberContact', 'telegramContact',
             'startTime', 'expectedEndTime', 'updatedBy', 'updatedAtIso', 'updatedAt'
+          ])) ||
+          (configId == 'notifications' && isValidNotificationPolicy(incoming()) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'telegramOwnerNotificationsEnabled', 'updatedBy', 'updatedAtIso', 'updatedAt'
           ]))
         );
       allow delete: if isValidId(configId) && isAdmin();
@@ -800,7 +815,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'role', 'planName', 'planStartDate', 'expiresAt', 'isLifetime',
               'maxBots', 'maxViberBots', 'maxTelegramBots', 'maxFacebookPages', 'lastPaymentStatus',
-              'sessionRevokedAfter', 'note', 'displayName', 'photoURL', 'lastLoginAt', 'updatedAt'
+              'telegramNotifyAllowed', 'sessionRevokedAfter', 'note', 'displayName', 'photoURL', 'lastLoginAt', 'updatedAt'
             ])
           ) ||
           (

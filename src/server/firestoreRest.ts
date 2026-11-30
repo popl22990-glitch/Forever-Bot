@@ -1139,3 +1139,99 @@ export async function fetchAdminAuditLogsFromFirestore(
 ): Promise<AdminAuditLogRecord[]> {
   return runCollectionQuery<AdminAuditLogRecord>('admin_audit_logs', 200, authHeader);
 }
+
+export interface NotificationPolicyDoc {
+  id: string;
+  telegramOwnerNotificationsEnabled: boolean;
+  updatedBy?: string;
+  updatedAtIso?: string;
+}
+
+export async function fetchNotificationPolicyFromFirestore(
+  authHeader?: string
+): Promise<NotificationPolicyDoc | null> {
+  try {
+    const res = await fetch(
+      `${REST_BASE}/platform_config/notifications?key=${encodeURIComponent(API_KEY)}`,
+      { headers: buildHeaders(authHeader, false) }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as { fields?: Record<string, FsValue> };
+    if (!json.fields) return null;
+    return parseFsDoc<NotificationPolicyDoc>(json);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveNotificationPolicyToFirestore(
+  enabled: boolean,
+  updatedByEmail: string,
+  authHeader?: string
+): Promise<boolean> {
+  if (!authHeader) return false;
+  try {
+    const docPath = `${BASE_DOC_ROOT}/platform_config/notifications`;
+    const existsRes = await fetch(
+      `${REST_BASE}/platform_config/notifications?key=${encodeURIComponent(API_KEY)}`,
+      { headers: buildHeaders(authHeader, false) }
+    );
+    const exists = existsRes.ok;
+
+    const payload: Record<string, unknown> = {
+      id: 'notifications',
+      telegramOwnerNotificationsEnabled: Boolean(enabled),
+      updatedBy: updatedByEmail.slice(0, 254),
+      updatedAtIso: new Date().toISOString(),
+    };
+
+    const write: Record<string, unknown> = exists
+      ? {
+          update: { name: docPath, fields: toFsFields(payload) },
+          updateMask: {
+            fieldPaths: [
+              'telegramOwnerNotificationsEnabled',
+              'updatedBy',
+              'updatedAtIso',
+              'updatedAt',
+            ],
+          },
+          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+        }
+      : {
+          update: { name: docPath, fields: toFsFields(payload) },
+          currentDocument: { exists: false },
+          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+        };
+
+    return await commitWrites([write], authHeader);
+  } catch {
+    return false;
+  }
+}
+
+export async function updateUserTelegramNotifyAllowedInFirestore(
+  uid: string,
+  allowed: boolean,
+  authHeader?: string
+): Promise<boolean> {
+  if (!authHeader) return false;
+  const safeUid = uid.replace(/[^a-zA-Z0-9_\-]/g, '');
+  if (!safeUid) return false;
+  return commitWrites(
+    [
+      {
+        update: {
+          name: `${BASE_DOC_ROOT}/users/${safeUid}`,
+          fields: toFsFields({
+            telegramNotifyAllowed: Boolean(allowed),
+          }),
+        },
+        updateMask: { fieldPaths: ['telegramNotifyAllowed', 'updatedAt'] },
+        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+    ],
+    authHeader
+  );
+}
+

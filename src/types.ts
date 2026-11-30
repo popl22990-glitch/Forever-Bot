@@ -223,6 +223,11 @@ export interface NotificationChannelStatus {
   telegram: {
     enabled: boolean;
     connected: boolean;
+    allowedByAdmin?: boolean;
+    globalEnabled?: boolean;
+    sentCount?: number;
+    lastSentAt?: string;
+    lastError?: string;
     chatId: string;
     botName?: string;
     detail: string;
@@ -330,6 +335,7 @@ export interface UserProfileRecord {
   maxTelegramBots?: number;
   maxFacebookPages?: number;
   lastPaymentStatus?: 'none' | 'pending' | 'approved' | 'rejected';
+  telegramNotifyAllowed?: boolean;
   sessionRevokedAfter?: string;
   note?: string;
   lastLoginAt?: string;
@@ -522,6 +528,7 @@ export interface AdminAuditLogRecord {
     | 'bot_health'
     | 'security'
     | 'maintenance'
+    | 'notification_policy'
     | 'system';
   targetId?: string;
   summary: string;
@@ -615,3 +622,35 @@ export type NavSection =
   | 'notifications'
   | 'settings'
   | 'admin';
+
+export interface AdminTelegramNotificationUserView {
+  uid: string;
+  email: string;
+  displayName?: string;
+  planName?: string;
+  allowedByAdmin: boolean;
+  telegramEnabled: boolean;
+  isUsing: boolean;
+  isLinked: boolean;
+  telegramChatId: string;
+  telegramUsername: string;
+  deliveryBotId: string;
+  deliveryBotName: string;
+  connectedTelegramBots: number;
+  sentCount: number;
+  lastSentAt?: string;
+  lastError?: string;
+  updatedAtIso?: string;
+}
+
+export interface AdminTelegramNotificationOverview {
+  globalEnabled: boolean;
+  summary: {
+    totalUsers: number;
+    activelyUsing: number;
+    linkedCount: number;
+    allowedCount: number;
+    blockedCount: number;
+  };
+  users: AdminTelegramNotificationUserView[];
+}

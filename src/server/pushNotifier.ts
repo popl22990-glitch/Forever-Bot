@@ -2,6 +2,10 @@ import fs from 'fs';
 import { runtimeVault } from './cryptoVault.ts';
 import { getServerFirebaseConfig } from './firebaseConfig.ts';
 import { maskSensitiveText, sendViberMessage } from './botApis.ts';
+import {
+  fetchNotificationPolicyFromFirestore,
+  fetchUserProfileFromFirestore,
+} from './firestoreRest.ts';
 import type {
   NotificationChannelStatus,
   OwnerNotificationConfig,
@@ -10,6 +14,75 @@ import type {
 
 const TELEGRAM_API_BASE = 'https://api.telegram.org';
 const DEFAULT_FALLBACK_URL = 'https://gen-lang-client-0250089335.web.app';
+
+let policyCache: { checkedAtMs: number; globalEnabled: boolean } | null = null;
+
+export function invalidateNotificationPolicyCache() {
+  policyCache = null;
+}
+
+export async function getEffectiveTelegramNotifyGlobalEnabled(
+  authHeader?: string,
+  forceRefresh = false
+): Promise<boolean> {
+  if (!forceRefresh && policyCache && Date.now() - policyCache.checkedAtMs < 15_000) {
+    return policyCache.globalEnabled;
+  }
+  const remote = await fetchNotificationPolicyFromFirestore(authHeader);
+  if (remote && typeof remote.telegramOwnerNotificationsEnabled === 'boolean') {
+    runtimeVault.setTelegramOwnerNotifyGlobalEnabled(remote.telegramOwnerNotificationsEnabled);
+    policyCache = {
+      checkedAtMs: Date.now(),
+      globalEnabled: remote.telegramOwnerNotificationsEnabled,
+    };
+    return remote.telegramOwnerNotificationsEnabled;
+  }
+  const fallback = runtimeVault.isTelegramOwnerNotifyGlobalEnabled();
+  policyCache = { checkedAtMs: Date.now(), globalEnabled: fallback };
+  return fallback;
+}
+
+export async function isTelegramOwnerNotifyPermitted(
+  ownerUid: string,
+  authHeader?: string
+): Promise<{
+  permitted: boolean;
+  globalEnabled: boolean;
+  userAllowed: boolean;
+  reason?: string;
+}> {
+  const globalEnabled = await getEffectiveTelegramNotifyGlobalEnabled(authHeader);
+  let userAllowed = runtimeVault.getUserTelegramNotifyAllowed(ownerUid);
+  if (authHeader) {
+    const remoteProfile = await fetchUserProfileFromFirestore(ownerUid, authHeader);
+    if (remoteProfile) {
+      runtimeVault.setUserProfile(remoteProfile);
+      userAllowed = remoteProfile.telegramNotifyAllowed !== false;
+    }
+  }
+
+  if (!globalEnabled) {
+    return {
+      permitted: false,
+      globalEnabled: false,
+      userAllowed,
+      reason: 'Telegram Owner Notifications are currently paused globally by the Administrator.',
+    };
+  }
+  if (!userAllowed) {
+    return {
+      permitted: false,
+      globalEnabled: true,
+      userAllowed: false,
+      reason: 'Telegram Owner Notifications are disabled for your account by the Administrator.',
+    };
+  }
+  return {
+    permitted: true,
+    globalEnabled: true,
+    userAllowed: true,
+  };
+}
 
 let fcmHealthCache: {
   checkedAtMs: number;
@@ -207,18 +280,34 @@ export async function sendTelegramOwnerNotification(params: {
     });
     const json = (await res.json()) as { ok?: boolean; description?: string };
     if (!json.ok) {
+      const errMsg = maskSensitiveText(json.description || 'Telegram notification sendMessage failed.');
+      runtimeVault.recordTelegramNotifyAttempt(params.ownerUid, {
+        ok: false,
+        error: errMsg,
+        botName: selectedEntry.bot.name,
+      });
       return {
         ok: false,
-        error: maskSensitiveText(json.description || 'Telegram notification sendMessage failed.'),
+        error: errMsg,
       };
     }
+    runtimeVault.recordTelegramNotifyAttempt(params.ownerUid, {
+      ok: true,
+      botName: selectedEntry.bot.name,
+    });
     return { ok: true };
   } catch (err) {
+    const errMsg = maskSensitiveText(
+      err instanceof Error ? err.message : 'Telegram notification request failed.'
+    );
+    runtimeVault.recordTelegramNotifyAttempt(params.ownerUid, {
+      ok: false,
+      error: errMsg,
+      botName: selectedEntry.bot.name,
+    });
     return {
       ok: false,
-      error: maskSensitiveText(
-        err instanceof Error ? err.message : 'Telegram notification request failed.'
-      ),
+      error: errMsg,
     };
   }
 }
@@ -453,19 +542,22 @@ export async function dispatchOwnerNotifications(params: {
   const tasks: Array<Promise<unknown>> = [];
 
   if (config.telegramEnabled && config.telegramChatId) {
-    tasks.push(
-      sendTelegramOwnerNotification({
-        ownerUid: params.ownerUid,
-        config,
-        customerName: params.customerName,
-        customerId: params.customerId,
-        botName: params.botName,
-        platform: params.platform,
-        messagePreview: params.messagePreview,
-        timestampIso: params.timestampIso,
-        baseUrl: resolvedBase,
-      })
-    );
+    const perm = await isTelegramOwnerNotifyPermitted(params.ownerUid);
+    if (perm.permitted) {
+      tasks.push(
+        sendTelegramOwnerNotification({
+          ownerUid: params.ownerUid,
+          config,
+          customerName: params.customerName,
+          customerId: params.customerId,
+          botName: params.botName,
+          platform: params.platform,
+          messagePreview: params.messagePreview,
+          timestampIso: params.timestampIso,
+          baseUrl: resolvedBase,
+        })
+      );
+    }
   }
 
   if (
@@ -509,7 +601,8 @@ export async function dispatchOwnerNotifications(params: {
 }
 
 export async function buildNotificationChannelStatus(
-  ownerUid: string
+  ownerUid: string,
+  authHeader?: string
 ): Promise<NotificationChannelStatus> {
   const config = runtimeVault.getNotificationConfig(ownerUid);
   const ownerBots = runtimeVault.getBotsByOwner(ownerUid);
@@ -537,15 +630,28 @@ export async function buildNotificationChannelStatus(
     viberBots[0];
 
   const devices = runtimeVault.getFcmDevicesForOwner(ownerUid);
-  const fcmHealth = await checkFcmServerHealth();
+  const [fcmHealth, tgPerm] = await Promise.all([
+    checkFcmServerHealth(),
+    isTelegramOwnerNotifyPermitted(ownerUid, authHeader),
+  ]);
+  const tgTelemetry = runtimeVault.getTelegramNotifyTelemetry(ownerUid);
 
   return {
     telegram: {
       enabled: Boolean(config.telegramEnabled),
-      connected: Boolean(config.telegramChatId && selectedTg),
+      connected: Boolean(config.telegramChatId && selectedTg && tgPerm.permitted),
+      allowedByAdmin: tgPerm.userAllowed,
+      globalEnabled: tgPerm.globalEnabled,
+      sentCount: tgTelemetry.sentCount || 0,
+      lastSentAt: tgTelemetry.lastSentAt || '',
+      lastError: tgTelemetry.lastError || '',
       chatId: config.telegramChatId || '',
       botName: selectedTg?.bot.name || '',
-      detail: !selectedTg
+      detail: !tgPerm.globalEnabled
+        ? 'Paused globally by Administrator.'
+        : !tgPerm.userAllowed
+        ? 'Disabled for your account by Administrator.'
+        : !selectedTg
         ? 'Connect at least 1 Telegram bot in Bot Management.'
         : !config.telegramChatId
         ? 'Link your personal Telegram account or enter your Telegram Chat ID.'
@@ -586,6 +692,7 @@ export async function sendTestOwnerNotification(params: {
   ownerUid: string;
   channel: 'telegram' | 'viber' | 'fcm' | 'all';
   baseUrl?: string;
+  authHeader?: string;
 }): Promise<{
   ok: boolean;
   results: Record<string, { ok: boolean; sentCount?: number; error?: string }>;
@@ -597,17 +704,25 @@ export async function sendTestOwnerNotification(params: {
   const results: Record<string, { ok: boolean; sentCount?: number; error?: string }> = {};
 
   if (params.channel === 'telegram' || params.channel === 'all') {
-    results.telegram = await sendTelegramOwnerNotification({
-      ownerUid: params.ownerUid,
-      config,
-      customerName: 'ForeverBot Test Verification',
-      customerId: 'test_verification',
-      botName: 'ForeverBot System',
-      platform: 'telegram',
-      messagePreview: 'Real-time Telegram owner notification test succeeded.',
-      timestampIso: nowIso,
-      baseUrl,
-    });
+    const perm = await isTelegramOwnerNotifyPermitted(params.ownerUid, params.authHeader);
+    if (!perm.permitted) {
+      results.telegram = {
+        ok: false,
+        error: perm.reason || 'Telegram Owner Notifications are disabled by Administrator.',
+      };
+    } else {
+      results.telegram = await sendTelegramOwnerNotification({
+        ownerUid: params.ownerUid,
+        config,
+        customerName: 'ForeverBot Test Verification',
+        customerId: 'test_verification',
+        botName: 'ForeverBot System',
+        platform: 'telegram',
+        messagePreview: 'Real-time Telegram owner notification test succeeded.',
+        timestampIso: nowIso,
+        baseUrl,
+      });
+    }
   }
 
   if (params.channel === 'viber' || params.channel === 'all') {
