@@ -1,7 +1,7 @@
 # Security Specification & Hardened Rules Audit
 
 ## 1. Data Invariants & Strict Customer Privacy
-1. **Strict Customer Data Privacy**: `/customers/{customerId}`, `/messages/{messageId}`, `/broadcasts/{broadcastId}`, `/flows/{flowId}`, and `/settings/{settingId}` are strictly isolated to `ownerUid == request.auth.uid` for all operations (`get`, `list`, `create`, `update`, `delete`). Administrators CANNOT read, list, or store another user's customer names, phone numbers, chat histories, photos, or files.
+1. **Strict Customer Data Privacy**: `/customers/{customerId}`, `/messages/{messageId}`, `/broadcasts/{broadcastId}`, `/flows/{flowId}`, `/settings/{settingId}`, and `/saved_notes/{noteId}` (along with `saved_note_image` assets) are strictly isolated to `ownerUid == request.auth.uid` for all operations (`get`, `list`, `create`, `update`, `delete`). Administrators CANNOT read, list, or store another user's customer names, phone numbers, chat histories, saved notes, photos, or files.
 2. **Bot Technical Separation**: `/bots/{botId}` never stores plaintext tokens (only `encryptedToken` and `tokenMasked`). Admin reads ONLY technical connection health status (`healthStatus`, `lastCheckedAt`, `healthErrorDetails`, `webhookStatus`), never customer records.
 3. **Payment Integrity**: Users can only create `payment_requests` with `uid == request.auth.uid` and `status == 'pending'`. Only verified Admins can update payment status (`pending` -> `approved` or `rejected`) and upgrade user subscription level, expiration date, `maxViberBots`, and `maxTelegramBots`.
 4. **Admin-Controlled Configuration**: `/platform_config/pricing`, `/platform_config/maintenance`, `/bank_accounts`, and `/admin_contacts` can only be created, modified, or deleted by verified Admins.

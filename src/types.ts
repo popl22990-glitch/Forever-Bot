@@ -179,6 +179,96 @@ export interface FlowRecord {
   updatedAt?: unknown;
 }
 
+export interface ViberSubscriberNotificationTarget {
+  botId: string;
+  subscriberId: string;
+  label?: string;
+  addedAtIso?: string;
+}
+
+export interface KnownViberSubscriberRecord {
+  botId: string;
+  subscriberId: string;
+  name: string;
+  avatarUrl?: string;
+  lastSeenAt: string;
+}
+
+export interface OwnerNotificationConfig {
+  ownerUid: string;
+  telegramEnabled: boolean;
+  telegramChatId: string;
+  telegramBotId: string;
+  telegramUsername?: string;
+  viberEnabled: boolean;
+  viberBotId: string;
+  viberUserId: string;
+  viberSubscribers: ViberSubscriberNotificationTarget[];
+  fcmPushEnabled: boolean;
+  updatedAtIso?: string;
+}
+
+export interface FcmDeviceRecord {
+  id: string;
+  ownerUid: string;
+  tokenMasked: string;
+  deviceLabel: string;
+  platform: 'android' | 'web' | 'desktop';
+  userAgent?: string;
+  createdAtIso: string;
+  lastActiveAt: string;
+}
+
+export interface NotificationChannelStatus {
+  telegram: {
+    enabled: boolean;
+    connected: boolean;
+    chatId: string;
+    botName?: string;
+    detail: string;
+  };
+  viber: {
+    enabled: boolean;
+    connected: boolean;
+    subscriberCount: number;
+    botName?: string;
+    detail: string;
+  };
+  fcm: {
+    enabled: boolean;
+    serverReady: boolean;
+    registeredDevices: number;
+    detail: string;
+  };
+}
+
+export type SavedNoteSourceType = 'customer_message' | 'personal_note';
+export type SavedNotePlatform = Platform | 'personal';
+export type SavedNoteContentType = 'text' | 'image' | 'file';
+
+export interface SavedNoteRecord {
+  id: string;
+  ownerUid: string;
+  sourceType: SavedNoteSourceType;
+  platform: SavedNotePlatform;
+  botId?: string;
+  botName?: string;
+  customerId?: string;
+  customerName?: string;
+  platformUserId?: string;
+  sourceMessageId?: string;
+  contentType: SavedNoteContentType;
+  text: string;
+  mediaUrl?: string;
+  fileName?: string;
+  mimeType?: string;
+  pinned: boolean;
+  savedAtIso: string;
+  updatedAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface AppSettingsRecord {
   id: string;
   ownerUid: string;
@@ -188,6 +278,15 @@ export interface AppSettingsRecord {
   telegramTone: 'gold_pulse' | 'velvet_chord' | 'sharp_alert';
   facebookTone?: 'messenger_pop' | 'royal_duo' | 'amber_chime';
   browserNotificationsEnabled: boolean;
+  telegramNotifyEnabled?: boolean;
+  telegramNotifyChatId?: string;
+  telegramNotifyBotId?: string;
+  telegramNotifyUsername?: string;
+  viberNotifyEnabled?: boolean;
+  viberNotifyBotId?: string;
+  viberNotifyUserId?: string;
+  viberNotifySubscribers?: ViberSubscriberNotificationTarget[];
+  fcmNotifyEnabled?: boolean;
   platformName: string;
   defaultWebhookBaseUrl: string;
   broadcastRateLimitMs: number;
@@ -454,7 +553,8 @@ export type MediaAssetPurpose =
   | 'payment_screenshot'
   | 'bank_logo'
   | 'maintenance_logo'
-  | 'maintenance_bg';
+  | 'maintenance_bg'
+  | 'saved_note_image';
 
 export interface BotTechnicalHealthReport {
   botId: string;
@@ -505,6 +605,7 @@ export interface FacebookConnectionStatus {
 export type NavSection =
   | 'dashboard'
   | 'inbox'
+  | 'saved_notes'
   | 'broadcast'
   | 'bots'
   | 'channels'

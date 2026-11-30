@@ -14,6 +14,7 @@ import {
   ChevronUp,
   Lock,
   RefreshCw,
+  Bookmark,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { authFetch, parseApiJson, resolveApiUrl } from '../lib/apiClient';
@@ -36,6 +37,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
     renameCustomer,
     markCustomerRead,
     saveMessage,
+    saveNoteFromMessage,
     logError,
   } = useStore();
 
@@ -65,6 +67,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
   } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [savingNoteMsgId, setSavingNoteMsgId] = useState<string | null>(null);
+  const [savedNoteMsgId, setSavedNoteMsgId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadTargetTypeRef = useRef<MessageType>('image');
@@ -135,6 +139,23 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
     navigator.clipboard.writeText(activeCustomer.platformUserId);
     setCopiedId(true);
     setTimeout(() => setCopiedId(false), 1800);
+  };
+
+  const handleSaveMessageToNotes = async (msg: MessageRecord) => {
+    if (!activeCustomer) return;
+    setSavingNoteMsgId(msg.id);
+    setSendError(null);
+    try {
+      await saveNoteFromMessage(msg, activeCustomer, activeBot?.name);
+      setSavedNoteMsgId(msg.id);
+      setTimeout(() => {
+        setSavedNoteMsgId((prev) => (prev === msg.id ? null : prev));
+      }, 2200);
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Failed to save message to Saved Notes.');
+    } finally {
+      setSavingNoteMsgId((prev) => (prev === msg.id ? null : prev));
+    }
   };
 
   const triggerFilePicker = (type: MessageType) => {
@@ -676,6 +697,30 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                           </span>
                         </>
                       )}
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        disabled={savingNoteMsgId === m.id}
+                        onClick={() => void handleSaveMessageToNotes(m)}
+                        title="Save this message to Saved Notes"
+                        className={`inline-flex items-center gap-1 transition cursor-pointer ${
+                          savedNoteMsgId === m.id
+                            ? 'text-emerald-400'
+                            : 'text-[#9C8B86] hover:text-[#FDE68A]'
+                        }`}
+                      >
+                        {savedNoteMsgId === m.id ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            <span>Saved</span>
+                          </>
+                        ) : (
+                          <>
+                            <Bookmark className="w-3 h-3" />
+                            <span>{savingNoteMsgId === m.id ? 'Saving...' : 'Save Note'}</span>
+                          </>
+                        )}
+                      </button>
                     </div>
                   </div>
                 );

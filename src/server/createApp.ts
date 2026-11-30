@@ -54,6 +54,11 @@ import {
 } from './facebookApi.ts';
 import { executeFlow } from './flowEngine.ts';
 import {
+  buildNotificationChannelStatus,
+  dispatchOwnerNotifications,
+  sendTestOwnerNotification,
+} from './pushNotifier.ts';
+import {
   decidePaymentRequestInFirestore,
   fetchActiveFlowsFromFirestore,
   fetchAdminAuditLogsFromFirestore,
@@ -99,6 +104,7 @@ import type {
   MaintenanceConfigRecord,
   MediaAssetPurpose,
   MessageType,
+  OwnerNotificationConfig,
   Platform,
   SecurityEventRecord,
   UserProfileRecord,
@@ -768,6 +774,23 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       });
     }
 
+    // Dispatch background owner notifications (Telegram, Viber, Android/Web FCM Push)
+    void dispatchOwnerNotifications({
+      ownerUid: bot.ownerUid,
+      botId: bot.id,
+      botName: bot.name,
+      platform: bot.platform,
+      customerId,
+      customerName: platformName,
+      messageId,
+      dedupeKeyId: dedupeId,
+      messagePreview: text,
+      timestampIso,
+      baseUrl: runtimeVault.getOwnerBaseUrl(bot.ownerUid) || resolvePublicBaseUrl(),
+    }).catch((err) => {
+      console.warn('Owner notification dispatch notice:', err);
+    });
+
     // Execute matching active flows if permitted AND owner subscription is active.
     // Facebook Pages strictly default to human-only manual replies unless allowFlows is explicitly set to true.
     const ownerSub = await checkOwnerSubscription(bot.ownerUid, undefined, authHeader);
@@ -937,6 +960,26 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       [from?.first_name, from?.last_name].filter(Boolean).join(' ') ||
       String(chat?.title || chat?.username || `User ${chatId}`);
     const username = from?.username ? `@${String(from.username)}` : '';
+
+    const rawText = String(msg.text || msg.caption || '').trim();
+    if (rawText) {
+      const linked = runtimeVault.consumeNotificationLinkCode(rawText, 'telegram');
+      if (linked && (!linked.botId || linked.botId === bot.id)) {
+        const curCfg = runtimeVault.getNotificationConfig(linked.ownerUid);
+        runtimeVault.setNotificationConfig(linked.ownerUid, {
+          ...curCfg,
+          telegramEnabled: true,
+          telegramChatId: chatId,
+          telegramBotId: bot.id,
+          telegramUsername: username || platformName,
+        });
+        await sendTelegramMessage(plainToken, chatId, {
+          messageType: 'text',
+          text: `ForeverBot linked! Real-time customer notifications will now be sent to this Telegram account (Chat ID: ${chatId}).`,
+        });
+        return;
+      }
+    }
 
     let messageType: MessageType = 'text';
     let text = String(msg.text || msg.caption || '');
@@ -1133,11 +1176,12 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         const resolvedPurpose: MediaAssetPurpose =
           purpose === 'bank_logo' ||
           purpose === 'maintenance_logo' ||
-          purpose === 'maintenance_bg'
+          purpose === 'maintenance_bg' ||
+          purpose === 'saved_note_image'
             ? purpose
             : 'payment_screenshot';
 
-        if (resolvedPurpose !== 'payment_screenshot') {
+        if (resolvedPurpose !== 'payment_screenshot' && resolvedPurpose !== 'saved_note_image') {
           const admin = await isCallerAdmin(req.user!, req.headers.authorization);
           if (!admin) {
             emitSecurityEvent(
@@ -1259,9 +1303,9 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         return;
       }
 
-      if (asset.purpose === 'payment_screenshot') {
+      if (asset.purpose === 'payment_screenshot' || asset.purpose === 'saved_note_image') {
         if (!authHeader || !authHeader.startsWith('Bearer ')) {
-          res.status(401).json({ ok: false, error: 'Authentication required to view payment screenshots.' });
+          res.status(401).json({ ok: false, error: 'Authentication required to view this private image.' });
           return;
         }
         const verifier = hooks.verifyToken;
@@ -1271,10 +1315,18 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
             : await (await import('./firebaseAuthMiddleware.ts')).verifyFirebaseJwtWithGoogleCerts(
                 authHeader.slice('Bearer '.length).trim()
               );
-          const admin = await isCallerAdmin(identity, authHeader);
-          if (!admin && asset.ownerUid !== identity.uid) {
-            res.status(403).json({ ok: false, error: 'Forbidden' });
-            return;
+          if (asset.purpose === 'saved_note_image') {
+            // Strict Customer/Owner Data Privacy: saved notes belong strictly to ownerUid (even Admins cannot access)
+            if (asset.ownerUid !== identity.uid) {
+              res.status(403).json({ ok: false, error: 'Forbidden' });
+              return;
+            }
+          } else {
+            const admin = await isCallerAdmin(identity, authHeader);
+            if (!admin && asset.ownerUid !== identity.uid) {
+              res.status(403).json({ ok: false, error: 'Forbidden' });
+              return;
+            }
           }
         } catch {
           res.status(401).json({ ok: false, error: 'Invalid authentication token.' });
@@ -1288,7 +1340,9 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox;");
       res.setHeader(
         'Cache-Control',
-        asset.purpose === 'payment_screenshot' ? 'private, max-age=300' : 'public, max-age=86400'
+        asset.purpose === 'payment_screenshot' || asset.purpose === 'saved_note_image'
+          ? 'private, max-age=300'
+          : 'public, max-age=86400'
       );
       res.send(buf);
     } catch (error) {
@@ -1396,6 +1450,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       if (userProfile && userProfile.uid === req.user!.uid) {
         runtimeVault.setUserProfile(userProfile);
       }
+      runtimeVault.setOwnerBaseUrl(req.user!.uid, resolvePublicBaseUrl(req));
 
       let loadedBots = 0;
       if (Array.isArray(bots)) {
@@ -1574,6 +1629,212 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       }
     }
     res.json({ ok: true });
+  });
+
+  // ========================
+  // REAL-TIME NOTIFICATION SETTINGS & FCM PUSH DEVICES
+  // ========================
+
+  app.get('/api/notifications/config', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      runtimeVault.setOwnerBaseUrl(uid, resolvePublicBaseUrl(req));
+      const config = runtimeVault.getNotificationConfig(uid);
+      const devices = runtimeVault.getFcmDevicesForOwner(uid).map((d) => d.record);
+      const status = await buildNotificationChannelStatus(uid);
+      const knownViberSubscribers = runtimeVault.getKnownViberSubscribers(uid);
+      res.json({
+        ok: true,
+        config,
+        devices,
+        status,
+        knownViberSubscribers,
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to load notification configuration.',
+      });
+    }
+  });
+
+  app.post('/api/notifications/config', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      runtimeVault.setOwnerBaseUrl(uid, resolvePublicBaseUrl(req));
+      const body = (req.body || {}) as Partial<OwnerNotificationConfig>;
+      const prev = runtimeVault.getNotificationConfig(uid);
+      const updated = runtimeVault.setNotificationConfig(uid, {
+        ...prev,
+        ...body,
+        ownerUid: uid,
+      });
+      const status = await buildNotificationChannelStatus(uid);
+      const devices = runtimeVault.getFcmDevicesForOwner(uid).map((d) => d.record);
+      res.json({
+        ok: true,
+        config: updated,
+        devices,
+        status,
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to save notification configuration.',
+      });
+    }
+  });
+
+  app.post('/api/notifications/link-code', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const { channel, botId } = (req.body || {}) as {
+        channel?: 'telegram' | 'viber';
+        botId?: string;
+      };
+      if (channel !== 'telegram' && channel !== 'viber') {
+        res.status(400).json({ ok: false, error: 'Channel must be telegram or viber.' });
+        return;
+      }
+
+      if (botId) {
+        const entry = runtimeVault.getBot(botId);
+        if (entry && entry.bot.ownerUid !== uid) {
+          res.status(403).json({ ok: false, error: 'Forbidden: You do not own this bot.' });
+          return;
+        }
+      }
+
+      const entry = runtimeVault.createNotificationLinkCode(uid, channel, botId?.trim() || undefined);
+      const selectedBot = entry.botId
+        ? runtimeVault.getBot(entry.botId)?.bot
+        : runtimeVault
+            .getBotsByOwner(uid)
+            .find((b) => b.bot.platform === channel && b.bot.status === 'connected')?.bot;
+
+      const cleanHandle = (selectedBot?.botUsername || '').replace(/^@+/, '');
+      const deepLinkUrl =
+        channel === 'telegram' && cleanHandle
+          ? `https://t.me/${cleanHandle}?start=${entry.code}`
+          : '';
+
+      res.json({
+        ok: true,
+        code: entry.code,
+        channel,
+        expiresAtIso: new Date(entry.expiresAtMs).toISOString(),
+        commandText: channel === 'telegram' ? `/start ${entry.code}` : entry.code,
+        deepLinkUrl,
+        botName: selectedBot?.name || '',
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to generate notification link code.',
+      });
+    }
+  });
+
+  app.post('/api/notifications/fcm/register', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      runtimeVault.setOwnerBaseUrl(uid, resolvePublicBaseUrl(req));
+      const { token, deviceLabel, platform } = (req.body || {}) as {
+        token?: string;
+        deviceLabel?: string;
+        platform?: 'android' | 'web' | 'desktop';
+      };
+      const cleanToken = String(token || '').trim();
+      if (!cleanToken || cleanToken.length < 24 || cleanToken.length > 4096) {
+        res.status(400).json({ ok: false, error: 'Valid FCM registration token is required.' });
+        return;
+      }
+
+      const ua = String(req.headers['user-agent'] || '').slice(0, 260);
+      const inferredPlatform: 'android' | 'web' | 'desktop' =
+        platform === 'android' || platform === 'web' || platform === 'desktop'
+          ? platform
+          : /android/i.test(ua)
+          ? 'android'
+          : /mobile|iphone|ipad/i.test(ua)
+          ? 'web'
+          : 'desktop';
+
+      const device = runtimeVault.upsertFcmDevice({
+        ownerUid: uid,
+        token: cleanToken,
+        deviceLabel:
+          deviceLabel?.trim() ||
+          (inferredPlatform === 'android' ? 'Android Device' : 'Browser Device'),
+        platform: inferredPlatform,
+        userAgent: ua,
+      });
+
+      const curCfg = runtimeVault.getNotificationConfig(uid);
+      if (!curCfg.fcmPushEnabled) {
+        runtimeVault.setNotificationConfig(uid, { ...curCfg, fcmPushEnabled: true });
+      }
+
+      const devices = runtimeVault.getFcmDevicesForOwner(uid).map((d) => d.record);
+      const status = await buildNotificationChannelStatus(uid);
+      res.json({ ok: true, device, devices, status });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to register push device.',
+      });
+    }
+  });
+
+  app.delete('/api/notifications/fcm/devices/:deviceId', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const deviceId = String(req.params.deviceId || '').trim();
+      if (!/^[a-zA-Z0-9_\-]{4,128}$/.test(deviceId)) {
+        res.status(400).json({ ok: false, error: 'Invalid device ID.' });
+        return;
+      }
+      const removed = runtimeVault.removeFcmDevice(deviceId, uid);
+      if (!removed) {
+        res.status(404).json({ ok: false, error: 'Registered push device not found.' });
+        return;
+      }
+      const devices = runtimeVault.getFcmDevicesForOwner(uid).map((d) => d.record);
+      const status = await buildNotificationChannelStatus(uid);
+      res.json({ ok: true, devices, status });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to remove push device.',
+      });
+    }
+  });
+
+  app.post('/api/notifications/test', requireAuth, enforceNotUnderMaintenance, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const baseUrl = resolvePublicBaseUrl(req);
+      runtimeVault.setOwnerBaseUrl(uid, baseUrl);
+      const { channel } = (req.body || {}) as {
+        channel?: 'telegram' | 'viber' | 'fcm' | 'all';
+      };
+      const targetChannel =
+        channel === 'telegram' || channel === 'viber' || channel === 'fcm' || channel === 'all'
+          ? channel
+          : 'all';
+      const report = await sendTestOwnerNotification({
+        ownerUid: uid,
+        channel: targetChannel,
+        baseUrl,
+      });
+      const status = await buildNotificationChannelStatus(uid);
+      res.json({ ok: report.ok, results: report.results, status });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to run notification test.',
+      });
+    }
   });
 
   // Verify token against REAL Telegram or Viber Bot API, enforce platform + total bot quotas, & diagnose reachability
@@ -3003,11 +3264,53 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
           const senderId = String(sender.id || '');
           if (!senderId) return;
 
+          runtimeVault.recordKnownViberSubscriber(
+            entry.bot.ownerUid,
+            entry.bot.id,
+            senderId,
+            String(sender.name || `Viber User ${senderId.slice(0, 6)}`),
+            String(sender.avatar || '')
+          );
+
           const vType = String(message.type || 'text');
           let messageType: MessageType = 'text';
           let text = String(message.text || '');
           let mediaUrl = '';
           let fileName = '';
+
+          if (text) {
+            const linked = runtimeVault.consumeNotificationLinkCode(text, 'viber');
+            if (linked && (!linked.botId || linked.botId === entry.bot.id)) {
+              const curCfg = runtimeVault.getNotificationConfig(linked.ownerUid);
+              const existingSubs = Array.isArray(curCfg.viberSubscribers)
+                ? curCfg.viberSubscribers
+                : [];
+              const dedupedSubs = [
+                ...existingSubs.filter(
+                  (s) => !(s.botId === entry.bot.id && s.subscriberId === senderId)
+                ),
+                {
+                  botId: entry.bot.id,
+                  subscriberId: senderId,
+                  label: String(sender.name || `Owner Viber (${senderId.slice(0, 6)})`),
+                  addedAtIso: new Date().toISOString(),
+                },
+              ];
+              runtimeVault.setNotificationConfig(linked.ownerUid, {
+                ...curCfg,
+                viberEnabled: true,
+                viberBotId: curCfg.viberBotId || entry.bot.id,
+                viberUserId: curCfg.viberUserId || senderId,
+                viberSubscribers: dedupedSubs,
+              });
+              await sendViberMessage(entry.plainToken, senderId, {
+                messageType: 'text',
+                text: `ForeverBot linked! Real-time customer notifications will now arrive on your Viber account (${String(sender.name || senderId)}).`,
+                senderName: 'ForeverBot Alert',
+              });
+              return;
+            }
+          }
 
           if (vType === 'picture') {
             messageType = 'image';
@@ -3056,6 +3359,13 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
           const user = (body.user || {}) as Record<string, unknown>;
           const userId = String(user.id || '');
           if (!userId) return;
+          runtimeVault.recordKnownViberSubscriber(
+            entry.bot.ownerUid,
+            entry.bot.id,
+            userId,
+            String(user.name || 'Viber Subscriber'),
+            String(user.avatar || '')
+          );
           await processIncomingMessagePipeline({
             bot: entry.bot,
             plainToken: entry.plainToken,

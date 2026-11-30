@@ -244,7 +244,7 @@
         "mimeType": { "type": "string", "enum": ["image/png", "image/jpeg", "image/webp", "image/gif"] },
         "dataBase64": { "type": "string", "minLength": 1, "maxLength": 900000 },
         "fileName": { "type": "string", "maxLength": 200 },
-        "purpose": { "type": "string", "enum": ["bank_logo", "payment_screenshot", "maintenance_asset"] },
+        "purpose": { "type": "string", "enum": ["bank_logo", "payment_screenshot", "maintenance_asset", "maintenance_logo", "maintenance_bg", "saved_note_image"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerUid", "mimeType", "dataBase64", "purpose", "createdAt"]
@@ -393,6 +393,15 @@
         "telegramTone": { "type": "string", "maxLength": 64 },
         "facebookTone": { "type": "string", "maxLength": 64 },
         "browserNotificationsEnabled": { "type": "boolean" },
+        "telegramNotifyEnabled": { "type": "boolean" },
+        "telegramNotifyChatId": { "type": "string", "maxLength": 64 },
+        "telegramNotifyBotId": { "type": "string", "maxLength": 128 },
+        "telegramNotifyUsername": { "type": "string", "maxLength": 128 },
+        "viberNotifyEnabled": { "type": "boolean" },
+        "viberNotifyBotId": { "type": "string", "maxLength": 128 },
+        "viberNotifyUserId": { "type": "string", "maxLength": 128 },
+        "viberNotifySubscribers": { "type": "array" },
+        "fcmNotifyEnabled": { "type": "boolean" },
         "platformName": { "type": "string", "maxLength": 100 },
         "defaultWebhookBaseUrl": { "type": "string", "maxLength": 512 },
         "broadcastRateLimitMs": { "type": "integer" },
@@ -400,6 +409,34 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerUid", "updatedAt"]
+    },
+    "SavedNote": {
+      "title": "SavedNote",
+      "description": "Strict tenant-private Telegram Saved Messages-style personal notes and saved customer messages.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sourceType": { "type": "string", "enum": ["customer_message", "personal_note"] },
+        "platform": { "type": "string", "enum": ["viber", "telegram", "facebook", "personal"] },
+        "botId": { "type": "string", "maxLength": 128 },
+        "botName": { "type": "string", "maxLength": 120 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "platformUserId": { "type": "string", "maxLength": 256 },
+        "sourceMessageId": { "type": "string", "maxLength": 128 },
+        "contentType": { "type": "string", "enum": ["text", "image", "file"] },
+        "text": { "type": "string", "maxLength": 8000 },
+        "mediaUrl": { "type": "string", "maxLength": 1024 },
+        "fileName": { "type": "string", "maxLength": 256 },
+        "mimeType": { "type": "string", "maxLength": 128 },
+        "pinned": { "type": "boolean" },
+        "savedAtIso": { "type": "string", "maxLength": 64 },
+        "updatedAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "sourceType", "platform", "contentType", "text", "pinned", "savedAtIso", "updatedAtIso", "createdAt", "updatedAt"]
     },
     "ErrorLog": {
       "title": "ErrorLog",
@@ -485,7 +522,11 @@
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/AppSettings" },
-      "description": "Audio notification and workspace preferences."
+      "description": "Audio, real-time channel notification, and workspace preferences."
+    },
+    "/saved_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/SavedNote" },
+      "description": "Strict tenant-private saved customer messages and personal notes."
     },
     "/error_logs/{logId}": {
       "schema": { "$ref": "#/entities/ErrorLog" },

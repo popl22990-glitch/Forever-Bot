@@ -39,6 +39,7 @@ import {
   resolveWsUrl,
 } from '../lib/apiClient';
 import { audioNotifier } from '../lib/audioNotifier';
+import { registerBrowserFcmToken, subscribeForegroundFcmMessages } from '../lib/fcmClient';
 import {
   addDaysIso,
   DEFAULT_MAINTENANCE_CONFIG,
@@ -67,14 +68,21 @@ import type {
   CustomerRecord,
   ErrorLogRecord,
   FacebookConnectionStatus,
+  FcmDeviceRecord,
   FlowRecord,
+  KnownViberSubscriberRecord,
   MaintenanceConfigRecord,
   MediaAssetPurpose,
   MessageRecord,
+  NotificationChannelStatus,
+  OwnerNotificationConfig,
   PaymentRequestRecord,
   Platform,
   PreassignedUserRecord,
   PricingConfigRecord,
+  SavedNoteContentType,
+  SavedNotePlatform,
+  SavedNoteRecord,
   SecurityEventRecord,
   UserProfileRecord,
   UserRole,
@@ -125,10 +133,15 @@ interface StoreContextValue {
   messages: MessageRecord[];
   broadcasts: BroadcastRecord[];
   flows: FlowRecord[];
+  savedNotes: SavedNoteRecord[];
   settings: AppSettingsRecord;
   errorLogs: ErrorLogRecord[];
   facebookStatus: FacebookConnectionStatus | null;
   facebookStatusLoading: boolean;
+  notificationConfig: OwnerNotificationConfig | null;
+  fcmDevices: FcmDeviceRecord[];
+  notificationStatus: NotificationChannelStatus | null;
+  knownViberSubscribers: KnownViberSubscriberRecord[];
   wsConnected: boolean;
   audioUnlocked: boolean;
   signOut: () => Promise<void>;
@@ -147,6 +160,60 @@ interface StoreContextValue {
   renameCustomer: (customerId: string, displayName: string) => Promise<void>;
   markCustomerRead: (customerId: string) => Promise<void>;
   saveMessage: (msg: MessageRecord) => Promise<void>;
+  saveNoteFromMessage: (
+    msg: MessageRecord,
+    customer?: CustomerRecord | null,
+    botName?: string
+  ) => Promise<SavedNoteRecord>;
+  createSavedNote: (payload: {
+    text: string;
+    contentType?: SavedNoteContentType;
+    mediaUrl?: string;
+    fileName?: string;
+    mimeType?: string;
+    pinned?: boolean;
+    customerId?: string;
+    customerName?: string;
+    platform?: SavedNotePlatform;
+    botId?: string;
+    botName?: string;
+  }) => Promise<SavedNoteRecord>;
+  updateSavedNote: (
+    noteId: string,
+    updates: {
+      text: string;
+      contentType?: SavedNoteContentType;
+      mediaUrl?: string;
+      fileName?: string;
+      mimeType?: string;
+    }
+  ) => Promise<void>;
+  togglePinSavedNote: (noteId: string, pinned: boolean) => Promise<void>;
+  deleteSavedNote: (noteId: string) => Promise<void>;
+  refreshNotificationConfig: () => Promise<void>;
+  saveNotificationConfig: (
+    partial: Partial<OwnerNotificationConfig>
+  ) => Promise<{ ok: boolean; status?: NotificationChannelStatus }>;
+  generateNotificationLinkCode: (
+    channel: 'telegram' | 'viber',
+    botId?: string
+  ) => Promise<{
+    code: string;
+    commandText: string;
+    deepLinkUrl: string;
+    expiresAtIso: string;
+    botName: string;
+  }>;
+  registerFcmDevice: (
+    deviceLabel?: string
+  ) => Promise<{ ok: boolean; missingVapidKey?: boolean; error?: string }>;
+  removeFcmDevice: (deviceId: string) => Promise<void>;
+  sendTestNotification: (
+    channel: 'telegram' | 'viber' | 'fcm' | 'all'
+  ) => Promise<{
+    ok: boolean;
+    results: Record<string, { ok: boolean; sentCount?: number; error?: string }>;
+  }>;
   createBroadcast: (bc: BroadcastRecord) => Promise<void>;
   saveFlow: (flow: FlowRecord, isNew: boolean) => Promise<void>;
   toggleFlowActive: (flowId: string, isActive: boolean) => Promise<void>;
@@ -263,10 +330,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [broadcasts, setBroadcasts] = useState<BroadcastRecord[]>([]);
   const [flows, setFlows] = useState<FlowRecord[]>([]);
+  const [savedNotes, setSavedNotes] = useState<SavedNoteRecord[]>([]);
   const [settings, setSettings] = useState<AppSettingsRecord>(DEFAULT_SETTINGS);
   const [errorLogs, setErrorLogs] = useState<ErrorLogRecord[]>([]);
   const [facebookStatus, setFacebookStatus] = useState<FacebookConnectionStatus | null>(null);
   const [facebookStatusLoading, setFacebookStatusLoading] = useState(false);
+  const [notificationConfig, setNotificationConfig] = useState<OwnerNotificationConfig | null>(null);
+  const [fcmDevices, setFcmDevices] = useState<FcmDeviceRecord[]>([]);
+  const [notificationStatus, setNotificationStatus] = useState<NotificationChannelStatus | null>(null);
+  const [knownViberSubscribers, setKnownViberSubscribers] = useState<KnownViberSubscriberRecord[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
 
@@ -418,8 +490,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setMessages([]);
         setBroadcasts([]);
         setFlows([]);
+        setSavedNotes([]);
         setErrorLogs([]);
         setFacebookStatus(null);
+        setNotificationConfig(null);
+        setFcmDevices([]);
+        setNotificationStatus(null);
+        setKnownViberSubscribers([]);
         initialMessagesLoadedRef.current = false;
         initialPaymentsLoadedRef.current = false;
         prevPaymentStatusMapRef.current.clear();
@@ -1090,6 +1167,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (err) => handleFirestoreError(err, OperationType.LIST, 'error_logs')
     );
 
+    const unsubSavedNotes = onSnapshot(
+      query(collection(db, 'saved_notes'), ...ownerFilter),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as SavedNoteRecord);
+        list.sort((a, b) => {
+          if (Boolean(a.pinned) !== Boolean(b.pinned)) {
+            return a.pinned ? -1 : 1;
+          }
+          return (b.savedAtIso || '').localeCompare(a.savedAtIso || '');
+        });
+        setSavedNotes(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'saved_notes')
+    );
+
     return () => {
       unsubBots();
       unsubCustomers();
@@ -1098,6 +1190,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubFlows();
       unsubSettings();
       unsubErrorLogs();
+      unsubSavedNotes();
     };
   }, [authReady, user]);
 
@@ -1833,6 +1926,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           telegramTone: merged.telegramTone,
           facebookTone: merged.facebookTone || 'messenger_pop',
           browserNotificationsEnabled: merged.browserNotificationsEnabled,
+          telegramNotifyEnabled: Boolean(merged.telegramNotifyEnabled),
+          telegramNotifyChatId: (merged.telegramNotifyChatId || '').slice(0, 64),
+          telegramNotifyBotId: (merged.telegramNotifyBotId || '').slice(0, 128),
+          telegramNotifyUsername: (merged.telegramNotifyUsername || '').slice(0, 128),
+          viberNotifyEnabled: Boolean(merged.viberNotifyEnabled),
+          viberNotifyBotId: (merged.viberNotifyBotId || '').slice(0, 128),
+          viberNotifyUserId: (merged.viberNotifyUserId || '').slice(0, 128),
+          viberNotifySubscribers: Array.isArray(merged.viberNotifySubscribers)
+            ? merged.viberNotifySubscribers.slice(0, 30)
+            : [],
+          fcmNotifyEnabled: Boolean(merged.fcmNotifyEnabled),
           platformName: merged.platformName.slice(0, 100),
           defaultWebhookBaseUrl: merged.defaultWebhookBaseUrl.slice(0, 512),
           broadcastRateLimitMs: Math.min(
@@ -1846,6 +1950,413 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `settings/${settingsId}`);
+    }
+  }, []);
+
+  const refreshNotificationConfig = useCallback(async () => {
+    const uid = workspaceUidRef.current;
+    if (!uid) return;
+    try {
+      const res = await authFetch('/api/notifications/config');
+      const data = await parseApiJson<{
+        ok?: boolean;
+        config?: OwnerNotificationConfig;
+        devices?: FcmDeviceRecord[];
+        status?: NotificationChannelStatus;
+        knownViberSubscribers?: KnownViberSubscriberRecord[];
+      }>(res);
+      if (res.ok && data.ok && data.config) {
+        const s = settingsRef.current;
+        const serverHasTargets =
+          Boolean(data.config.telegramChatId) ||
+          (data.config.viberSubscribers && data.config.viberSubscribers.length > 0) ||
+          Boolean(data.config.viberUserId);
+        const firestoreHasTargets =
+          Boolean(s.telegramNotifyChatId) ||
+          (s.viberNotifySubscribers && s.viberNotifySubscribers.length > 0) ||
+          Boolean(s.viberNotifyUserId);
+
+        if (!serverHasTargets && firestoreHasTargets) {
+          const restoredRes = await authFetch('/api/notifications/config', {
+            method: 'POST',
+            body: JSON.stringify({
+              telegramEnabled: Boolean(s.telegramNotifyEnabled),
+              telegramChatId: s.telegramNotifyChatId || '',
+              telegramBotId: s.telegramNotifyBotId || '',
+              telegramUsername: s.telegramNotifyUsername || '',
+              viberEnabled: Boolean(s.viberNotifyEnabled),
+              viberBotId: s.viberNotifyBotId || '',
+              viberUserId: s.viberNotifyUserId || '',
+              viberSubscribers: s.viberNotifySubscribers || [],
+              fcmPushEnabled: Boolean(s.fcmNotifyEnabled),
+            }),
+          });
+          const restored = await parseApiJson<{
+            ok?: boolean;
+            config?: OwnerNotificationConfig;
+            devices?: FcmDeviceRecord[];
+            status?: NotificationChannelStatus;
+          }>(restoredRes);
+          if (restoredRes.ok && restored.ok && restored.config) {
+            setNotificationConfig(restored.config);
+            if (Array.isArray(restored.devices)) setFcmDevices(restored.devices);
+            if (restored.status) setNotificationStatus(restored.status);
+            if (Array.isArray(data.knownViberSubscribers)) {
+              setKnownViberSubscribers(data.knownViberSubscribers);
+            }
+            return;
+          }
+        }
+
+        setNotificationConfig(data.config);
+        if (Array.isArray(data.devices)) setFcmDevices(data.devices);
+        if (data.status) setNotificationStatus(data.status);
+        if (Array.isArray(data.knownViberSubscribers)) {
+          setKnownViberSubscribers(data.knownViberSubscribers);
+        }
+      }
+    } catch {
+      // Ignore transient errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    if (maintenanceConfig.enabled && !isAdmin) return;
+    const timer = setTimeout(() => {
+      void refreshNotificationConfig();
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [authReady, user, isAdmin, maintenanceConfig.enabled, botsSyncSignature, refreshNotificationConfig]);
+
+  // Listen for foreground Firebase Cloud Messaging alerts when app is open
+  useEffect(() => {
+    if (!authReady || !user) return;
+    let unsubscribe = () => {};
+    let active = true;
+    void subscribeForegroundFcmMessages((payload) => {
+      if (!active) return;
+      const title = payload.notification?.title || 'ForeverBot · New Customer Message';
+      const body = payload.notification?.body || 'New incoming message received.';
+      pushToast({ title, message: body, tone: 'gold' });
+      if (settingsRef.current.soundEnabled) {
+        const plat = (payload.data?.platform as Platform) || 'telegram';
+        const tone =
+          plat === 'viber'
+            ? settingsRef.current.viberTone
+            : plat === 'facebook'
+            ? settingsRef.current.facebookTone || 'messenger_pop'
+            : settingsRef.current.telegramTone;
+        void audioNotifier.playNotification(plat, settingsRef.current.volume, tone);
+      }
+    }).then((unsub) => {
+      unsubscribe = unsub;
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [authReady, user, pushToast]);
+
+  const saveNotificationConfig = useCallback(
+    async (partial: Partial<OwnerNotificationConfig>) => {
+      const res = await authFetch('/api/notifications/config', {
+        method: 'POST',
+        body: JSON.stringify(partial),
+      });
+      const data = await parseApiJson<{
+        ok?: boolean;
+        config?: OwnerNotificationConfig;
+        devices?: FcmDeviceRecord[];
+        status?: NotificationChannelStatus;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok || !data.config) {
+        throw new Error(data.error || 'Failed to save notification settings.');
+      }
+      setNotificationConfig(data.config);
+      if (Array.isArray(data.devices)) setFcmDevices(data.devices);
+      if (data.status) setNotificationStatus(data.status);
+
+      await saveSettings({
+        telegramNotifyEnabled: data.config.telegramEnabled,
+        telegramNotifyChatId: data.config.telegramChatId,
+        telegramNotifyBotId: data.config.telegramBotId,
+        telegramNotifyUsername: data.config.telegramUsername || '',
+        viberNotifyEnabled: data.config.viberEnabled,
+        viberNotifyBotId: data.config.viberBotId,
+        viberNotifyUserId: data.config.viberUserId,
+        viberNotifySubscribers: data.config.viberSubscribers || [],
+        fcmNotifyEnabled: data.config.fcmPushEnabled,
+      });
+
+      return { ok: true, status: data.status };
+    },
+    [saveSettings]
+  );
+
+  const generateNotificationLinkCode = useCallback(
+    async (channel: 'telegram' | 'viber', botId?: string) => {
+      const res = await authFetch('/api/notifications/link-code', {
+        method: 'POST',
+        body: JSON.stringify({ channel, botId }),
+      });
+      const data = await parseApiJson<{
+        ok?: boolean;
+        code?: string;
+        commandText?: string;
+        deepLinkUrl?: string;
+        expiresAtIso?: string;
+        botName?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok || !data.code) {
+        throw new Error(data.error || 'Failed to generate link code.');
+      }
+      return {
+        code: data.code,
+        commandText: data.commandText || data.code,
+        deepLinkUrl: data.deepLinkUrl || '',
+        expiresAtIso: data.expiresAtIso || '',
+        botName: data.botName || '',
+      };
+    },
+    []
+  );
+
+  const registerFcmDevice = useCallback(
+    async (deviceLabel?: string) => {
+      const tokenRes = await registerBrowserFcmToken();
+      if (!tokenRes.ok || !tokenRes.token) {
+        return {
+          ok: false,
+          missingVapidKey: tokenRes.missingVapidKey,
+          error: tokenRes.error || 'Could not obtain FCM device token.',
+        };
+      }
+      const res = await authFetch('/api/notifications/fcm/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          token: tokenRes.token,
+          deviceLabel: deviceLabel?.trim() || undefined,
+        }),
+      });
+      const data = await parseApiJson<{
+        ok?: boolean;
+        devices?: FcmDeviceRecord[];
+        status?: NotificationChannelStatus;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || 'Failed to register FCM device on server.' };
+      }
+      if (Array.isArray(data.devices)) setFcmDevices(data.devices);
+      if (data.status) setNotificationStatus(data.status);
+      await saveSettings({ fcmNotifyEnabled: true });
+      await refreshNotificationConfig();
+      return { ok: true };
+    },
+    [saveSettings, refreshNotificationConfig]
+  );
+
+  const removeFcmDevice = useCallback(async (deviceId: string) => {
+    const res = await authFetch(`/api/notifications/fcm/devices/${encodeURIComponent(deviceId)}`, {
+      method: 'DELETE',
+    });
+    const data = await parseApiJson<{
+      ok?: boolean;
+      devices?: FcmDeviceRecord[];
+      status?: NotificationChannelStatus;
+      error?: string;
+    }>(res);
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Failed to remove push device.');
+    }
+    if (Array.isArray(data.devices)) setFcmDevices(data.devices);
+    if (data.status) setNotificationStatus(data.status);
+  }, []);
+
+  const sendTestNotification = useCallback(
+    async (channel: 'telegram' | 'viber' | 'fcm' | 'all') => {
+      const res = await authFetch('/api/notifications/test', {
+        method: 'POST',
+        body: JSON.stringify({ channel }),
+      });
+      const data = await parseApiJson<{
+        ok?: boolean;
+        results?: Record<string, { ok: boolean; sentCount?: number; error?: string }>;
+        status?: NotificationChannelStatus;
+        error?: string;
+      }>(res);
+      if (data.status) setNotificationStatus(data.status);
+      if (res.status >= 500 || (!data.results && !res.ok)) {
+        throw new Error(data.error || 'Test notification request failed.');
+      }
+      return {
+        ok: Boolean(data.ok),
+        results: data.results || {},
+      };
+    },
+    []
+  );
+
+  const saveNoteFromMessage = useCallback(
+    async (msg: MessageRecord, customer?: CustomerRecord | null, botName?: string) => {
+      const uid = workspaceUidRef.current;
+      if (!uid) throw new Error('Please sign in first.');
+      const noteId = `note_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const nowIso = new Date().toISOString();
+      const contentType: SavedNoteContentType =
+        msg.messageType === 'image' && msg.mediaUrl
+          ? 'image'
+          : (msg.messageType === 'file' || msg.messageType === 'audio') && msg.mediaUrl
+          ? 'file'
+          : 'text';
+      const resolvedBot = botName || botsRef.current.find((b) => b.id === msg.botId)?.name || msg.botId;
+
+      const record: SavedNoteRecord = {
+        id: noteId,
+        ownerUid: uid,
+        sourceType: 'customer_message',
+        platform: msg.platform,
+        botId: msg.botId,
+        botName: resolvedBot.slice(0, 120),
+        customerId: msg.customerId,
+        customerName: (customer?.displayName || msg.platformUserId || 'Customer').slice(0, 160),
+        platformUserId: msg.platformUserId,
+        sourceMessageId: msg.id,
+        contentType,
+        text: (msg.text || '').slice(0, 8000),
+        mediaUrl: (msg.mediaUrl || '').slice(0, 1024),
+        fileName: (msg.fileName || '').slice(0, 256),
+        mimeType: '',
+        pinned: false,
+        savedAtIso: msg.timestampIso || nowIso,
+        updatedAtIso: nowIso,
+      };
+
+      try {
+        await setDoc(doc(db, 'saved_notes', noteId), {
+          ...record,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return record;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `saved_notes/${noteId}`);
+        throw err;
+      }
+    },
+    []
+  );
+
+  const createSavedNote = useCallback(
+    async (payload: {
+      text: string;
+      contentType?: SavedNoteContentType;
+      mediaUrl?: string;
+      fileName?: string;
+      mimeType?: string;
+      pinned?: boolean;
+      customerId?: string;
+      customerName?: string;
+      platform?: SavedNotePlatform;
+      botId?: string;
+      botName?: string;
+    }) => {
+      const uid = workspaceUidRef.current;
+      if (!uid) throw new Error('Please sign in first.');
+      const noteId = `note_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const nowIso = new Date().toISOString();
+      const contentType: SavedNoteContentType =
+        payload.contentType ||
+        (payload.mediaUrl ? 'file' : 'text');
+
+      const record: SavedNoteRecord = {
+        id: noteId,
+        ownerUid: uid,
+        sourceType: payload.customerId ? 'customer_message' : 'personal_note',
+        platform: payload.platform || 'personal',
+        botId: (payload.botId || '').slice(0, 128),
+        botName: (payload.botName || '').slice(0, 120),
+        customerId: (payload.customerId || '').slice(0, 128),
+        customerName: (payload.customerName || '').slice(0, 160),
+        platformUserId: '',
+        sourceMessageId: '',
+        contentType,
+        text: (payload.text || '').slice(0, 8000),
+        mediaUrl: (payload.mediaUrl || '').slice(0, 1024),
+        fileName: (payload.fileName || '').slice(0, 256),
+        mimeType: (payload.mimeType || '').slice(0, 128),
+        pinned: Boolean(payload.pinned),
+        savedAtIso: nowIso,
+        updatedAtIso: nowIso,
+      };
+
+      try {
+        await setDoc(doc(db, 'saved_notes', noteId), {
+          ...record,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return record;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `saved_notes/${noteId}`);
+        throw err;
+      }
+    },
+    []
+  );
+
+  const updateSavedNote = useCallback(
+    async (
+      noteId: string,
+      updates: {
+        text: string;
+        contentType?: SavedNoteContentType;
+        mediaUrl?: string;
+        fileName?: string;
+        mimeType?: string;
+      }
+    ) => {
+      try {
+        const payload: Record<string, unknown> = {
+          text: (updates.text || '').slice(0, 8000),
+          updatedAtIso: new Date().toISOString(),
+          updatedAt: serverTimestamp(),
+        };
+        if (updates.contentType !== undefined) payload.contentType = updates.contentType;
+        if (updates.mediaUrl !== undefined) payload.mediaUrl = updates.mediaUrl.slice(0, 1024);
+        if (updates.fileName !== undefined) payload.fileName = updates.fileName.slice(0, 256);
+        if (updates.mimeType !== undefined) payload.mimeType = updates.mimeType.slice(0, 128);
+        await updateDoc(doc(db, 'saved_notes', noteId), payload);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `saved_notes/${noteId}`);
+        throw err;
+      }
+    },
+    []
+  );
+
+  const togglePinSavedNote = useCallback(async (noteId: string, pinned: boolean) => {
+    try {
+      await updateDoc(doc(db, 'saved_notes', noteId), {
+        pinned,
+        updatedAtIso: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `saved_notes/${noteId}`);
+      throw err;
+    }
+  }, []);
+
+  const deleteSavedNote = useCallback(async (noteId: string) => {
+    try {
+      await deleteDoc(doc(db, 'saved_notes', noteId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `saved_notes/${noteId}`);
+      throw err;
     }
   }, []);
 
@@ -2494,10 +3005,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       messages,
       broadcasts,
       flows,
+      savedNotes,
       settings,
       errorLogs,
       facebookStatus,
       facebookStatusLoading,
+      notificationConfig,
+      fcmDevices,
+      notificationStatus,
+      knownViberSubscribers,
       wsConnected,
       audioUnlocked,
       signOut,
@@ -2516,6 +3032,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       renameCustomer,
       markCustomerRead,
       saveMessage,
+      saveNoteFromMessage,
+      createSavedNote,
+      updateSavedNote,
+      togglePinSavedNote,
+      deleteSavedNote,
+      refreshNotificationConfig,
+      saveNotificationConfig,
+      generateNotificationLinkCode,
+      registerFcmDevice,
+      removeFcmDevice,
+      sendTestNotification,
       createBroadcast,
       saveFlow,
       toggleFlowActive,
@@ -2571,10 +3098,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       messages,
       broadcasts,
       flows,
+      savedNotes,
       settings,
       errorLogs,
       facebookStatus,
       facebookStatusLoading,
+      notificationConfig,
+      fcmDevices,
+      notificationStatus,
+      knownViberSubscribers,
       wsConnected,
       audioUnlocked,
       signOut,
@@ -2593,6 +3125,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       renameCustomer,
       markCustomerRead,
       saveMessage,
+      saveNoteFromMessage,
+      createSavedNote,
+      updateSavedNote,
+      togglePinSavedNote,
+      deleteSavedNote,
+      refreshNotificationConfig,
+      saveNotificationConfig,
+      generateNotificationLinkCode,
+      registerFcmDevice,
+      removeFcmDevice,
+      sendTestNotification,
       createBroadcast,
       saveFlow,
       toggleFlowActive,

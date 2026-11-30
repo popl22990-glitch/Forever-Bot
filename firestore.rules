@@ -294,7 +294,7 @@ service cloud.firestore {
         && data.mimeType in ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
         && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 900000
         && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 200))
-        && data.purpose in ['bank_logo', 'payment_screenshot', 'maintenance_asset', 'maintenance_logo', 'maintenance_bg']
+        && data.purpose in ['bank_logo', 'payment_screenshot', 'maintenance_asset', 'maintenance_logo', 'maintenance_bg', 'saved_note_image']
         && data.createdAt is timestamp;
     }
 
@@ -440,8 +440,10 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'ownerUid', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'ownerUid', 'soundEnabled', 'volume', 'viberTone', 'telegramTone', 'facebookTone',
-          'browserNotificationsEnabled', 'platformName', 'defaultWebhookBaseUrl',
-          'broadcastRateLimitMs', 'broadcastRequireConfirm', 'updatedAt'
+          'browserNotificationsEnabled', 'telegramNotifyEnabled', 'telegramNotifyChatId',
+          'telegramNotifyBotId', 'telegramNotifyUsername', 'viberNotifyEnabled',
+          'viberNotifyBotId', 'viberNotifyUserId', 'viberNotifySubscribers', 'fcmNotifyEnabled',
+          'platformName', 'defaultWebhookBaseUrl', 'broadcastRateLimitMs', 'broadcastRequireConfirm', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
@@ -451,10 +453,52 @@ service cloud.firestore {
         && (!('telegramTone' in data) || (data.telegramTone is string && data.telegramTone.size() <= 64))
         && (!('facebookTone' in data) || (data.facebookTone is string && data.facebookTone.size() <= 64))
         && (!('browserNotificationsEnabled' in data) || data.browserNotificationsEnabled is bool)
+        && (!('telegramNotifyEnabled' in data) || data.telegramNotifyEnabled is bool)
+        && (!('telegramNotifyChatId' in data) || (data.telegramNotifyChatId is string && data.telegramNotifyChatId.size() <= 64))
+        && (!('telegramNotifyBotId' in data) || (data.telegramNotifyBotId is string && data.telegramNotifyBotId.size() <= 128))
+        && (!('telegramNotifyUsername' in data) || (data.telegramNotifyUsername is string && data.telegramNotifyUsername.size() <= 128))
+        && (!('viberNotifyEnabled' in data) || data.viberNotifyEnabled is bool)
+        && (!('viberNotifyBotId' in data) || (data.viberNotifyBotId is string && data.viberNotifyBotId.size() <= 128))
+        && (!('viberNotifyUserId' in data) || (data.viberNotifyUserId is string && data.viberNotifyUserId.size() <= 128))
+        && (!('viberNotifySubscribers' in data) || (data.viberNotifySubscribers is list && data.viberNotifySubscribers.size() <= 30 && (data.viberNotifySubscribers.size() == 0 || data.viberNotifySubscribers[0] is map)))
+        && (!('fcmNotifyEnabled' in data) || data.fcmNotifyEnabled is bool)
         && (!('platformName' in data) || (data.platformName is string && data.platformName.size() <= 100))
         && (!('defaultWebhookBaseUrl' in data) || (data.defaultWebhookBaseUrl is string && data.defaultWebhookBaseUrl.size() <= 512))
         && (!('broadcastRateLimitMs' in data) || (data.broadcastRateLimitMs is int && data.broadcastRateLimitMs >= 50 && data.broadcastRateLimitMs <= 10000))
         && (!('broadcastRequireConfirm' in data) || data.broadcastRequireConfirm is bool)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedNote(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'sourceType', 'platform', 'contentType',
+          'text', 'pinned', 'savedAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'sourceType', 'platform', 'botId', 'botName',
+          'customerId', 'customerName', 'platformUserId', 'sourceMessageId',
+          'contentType', 'text', 'mediaUrl', 'fileName', 'mimeType',
+          'pinned', 'savedAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.sourceType in ['customer_message', 'personal_note']
+        && data.platform in ['viber', 'telegram', 'facebook', 'personal']
+        && (!('botId' in data) || (data.botId is string && data.botId.size() <= 128))
+        && (!('botName' in data) || (data.botName is string && data.botName.size() <= 120))
+        && (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128))
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 160))
+        && (!('platformUserId' in data) || (data.platformUserId is string && data.platformUserId.size() <= 256))
+        && (!('sourceMessageId' in data) || (data.sourceMessageId is string && data.sourceMessageId.size() <= 128))
+        && data.contentType in ['text', 'image', 'file']
+        && data.text is string && data.text.size() <= 8000
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 1024))
+        && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 256))
+        && (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 128))
+        && data.pinned is bool
+        && data.savedAtIso is string && data.savedAtIso.size() <= 64
+        && data.updatedAtIso is string && data.updatedAtIso.size() <= 64
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -644,12 +688,13 @@ service cloud.firestore {
       allow delete: if isValidId(logId) && isBootstrappedAdmin();
     }
 
-    // Verified Media Assets (Bank Logos, Payment Screenshots, Maintenance Assets)
+    // Verified Media Assets (Bank Logos, Payment Screenshots, Maintenance Assets, Saved Note Images)
     match /media_assets/{assetId} {
       allow get: if isValidId(assetId) && (
         resource == null ||
         existing().purpose in ['bank_logo', 'maintenance_asset', 'maintenance_logo', 'maintenance_bg'] ||
-        (isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin()))
+        (existing().purpose == 'saved_note_image' && isStrictOwner(existing())) ||
+        (existing().purpose == 'payment_screenshot' && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin()))
       );
       allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());
       allow create: if isValidId(assetId)
@@ -658,7 +703,7 @@ service cloud.firestore {
         && incoming().id == assetId
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
-        && (incoming().purpose == 'payment_screenshot' || isAdmin());
+        && (incoming().purpose in ['payment_screenshot', 'saved_note_image'] || isAdmin());
       allow delete: if isValidId(assetId) && isSignedIn() && (existing().ownerUid == request.auth.uid || isAdmin());
     }
 
@@ -969,10 +1014,37 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'soundEnabled', 'volume', 'viberTone', 'telegramTone', 'facebookTone',
-          'browserNotificationsEnabled', 'platformName', 'defaultWebhookBaseUrl',
-          'broadcastRateLimitMs', 'broadcastRequireConfirm', 'updatedAt'
+          'browserNotificationsEnabled', 'telegramNotifyEnabled', 'telegramNotifyChatId',
+          'telegramNotifyBotId', 'telegramNotifyUsername', 'viberNotifyEnabled',
+          'viberNotifyBotId', 'viberNotifyUserId', 'viberNotifySubscribers', 'fcmNotifyEnabled',
+          'platformName', 'defaultWebhookBaseUrl', 'broadcastRateLimitMs', 'broadcastRequireConfirm', 'updatedAt'
         ]);
       allow delete: if isValidId(settingId) && isStrictOwner(existing());
+    }
+
+    // Saved Notes collection — STRICT PRIVACY: ownerUid ONLY (Admins CANNOT read another user's notes)
+    match /saved_notes/{noteId} {
+      allow get: if isValidId(noteId) && (resource == null || isStrictOwner(existing()));
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isValidId(noteId)
+        && isSignedIn()
+        && isValidSavedNote(incoming())
+        && incoming().id == noteId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(noteId)
+        && isStrictOwner(existing())
+        && isValidSavedNote(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAtIso', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'contentType', 'mediaUrl', 'fileName', 'mimeType', 'updatedAtIso', 'updatedAt'])
+        );
+      allow delete: if isValidId(noteId) && isStrictOwner(existing());
     }
 
     // Technical Error Logs collection

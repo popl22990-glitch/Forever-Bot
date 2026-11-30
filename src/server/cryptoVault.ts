@@ -7,9 +7,12 @@ import type {
   BotRecord,
   CustomerRecord,
   ErrorLogRecord,
+  FcmDeviceRecord,
   FlowRecord,
+  KnownViberSubscriberRecord,
   MaintenanceConfigRecord,
   MessageRecord,
+  OwnerNotificationConfig,
   Platform,
   SecurityEventRecord,
   UserProfileRecord,
@@ -105,6 +108,19 @@ export interface ServerFacebookAccountEntry {
   pages: ServerFacebookPageVault[];
 }
 
+export interface StoredFcmDeviceEntry {
+  record: FcmDeviceRecord;
+  encryptedToken: string;
+}
+
+export interface NotificationLinkCodeEntry {
+  code: string;
+  ownerUid: string;
+  channel: 'telegram' | 'viber';
+  botId?: string;
+  expiresAtMs: number;
+}
+
 interface PersistedVault {
   bots: Record<string, ServerBotEntry>;
   flows: Record<string, FlowRecord>;
@@ -118,6 +134,11 @@ interface PersistedVault {
   activeSessions?: Record<string, UserSessionRecord>;
   securityEvents?: SecurityEventRecord[];
   adminAuditLogs?: AdminAuditLogRecord[];
+  notificationConfigs?: Record<string, OwnerNotificationConfig>;
+  fcmDevices?: Record<string, StoredFcmDeviceEntry>;
+  knownViberSubscribers?: Record<string, KnownViberSubscriberRecord[]>;
+  ownerBaseUrls?: Record<string, string>;
+  notifiedMessageKeys?: string[];
 }
 
 class RuntimeVault {
@@ -137,6 +158,12 @@ class RuntimeVault {
   private activeSessions = new Map<string, UserSessionRecord>();
   private securityEvents: SecurityEventRecord[] = [];
   private adminAuditLogs: AdminAuditLogRecord[] = [];
+  private notificationConfigs = new Map<string, OwnerNotificationConfig>();
+  private fcmDevices = new Map<string, StoredFcmDeviceEntry>();
+  private knownViberSubscribers = new Map<string, KnownViberSubscriberRecord[]>();
+  private ownerBaseUrls = new Map<string, string>();
+  private notifiedMessageKeys = new Set<string>();
+  private notificationLinkCodes = new Map<string, NotificationLinkCodeEntry>();
 
   constructor() {
     this.loadFromDisk();
@@ -205,6 +232,31 @@ class RuntimeVault {
         if (Array.isArray(parsed.adminAuditLogs)) {
           this.adminAuditLogs = parsed.adminAuditLogs.slice(-500);
         }
+        if (parsed.notificationConfigs) {
+          for (const [uid, cfg] of Object.entries(parsed.notificationConfigs)) {
+            this.notificationConfigs.set(uid, cfg);
+          }
+        }
+        if (parsed.fcmDevices) {
+          for (const [did, dev] of Object.entries(parsed.fcmDevices)) {
+            this.fcmDevices.set(did, dev);
+          }
+        }
+        if (parsed.knownViberSubscribers) {
+          for (const [uid, list] of Object.entries(parsed.knownViberSubscribers)) {
+            this.knownViberSubscribers.set(uid, Array.isArray(list) ? list : []);
+          }
+        }
+        if (parsed.ownerBaseUrls) {
+          for (const [uid, url] of Object.entries(parsed.ownerBaseUrls)) {
+            this.ownerBaseUrls.set(uid, url);
+          }
+        }
+        if (Array.isArray(parsed.notifiedMessageKeys)) {
+          for (const k of parsed.notifiedMessageKeys.slice(-2000)) {
+            this.notifiedMessageKeys.add(k);
+          }
+        }
       }
     } catch (err) {
       console.error('Failed to load runtime vault from disk:', err);
@@ -227,6 +279,11 @@ class RuntimeVault {
         activeSessions: Object.fromEntries(this.activeSessions.entries()),
         securityEvents: this.securityEvents.slice(-500),
         adminAuditLogs: this.adminAuditLogs.slice(-500),
+        notificationConfigs: Object.fromEntries(this.notificationConfigs.entries()),
+        fcmDevices: Object.fromEntries(this.fcmDevices.entries()),
+        knownViberSubscribers: Object.fromEntries(this.knownViberSubscribers.entries()),
+        ownerBaseUrls: Object.fromEntries(this.ownerBaseUrls.entries()),
+        notifiedMessageKeys: Array.from(this.notifiedMessageKeys).slice(-2000),
       };
       fs.writeFileSync(VAULT_FILE, JSON.stringify(data, null, 2), 'utf8');
     } catch (err) {
@@ -527,6 +584,218 @@ class RuntimeVault {
 
   cleanupBroadcast(broadcastId: string) {
     this.activeBroadcastControllers.delete(broadcastId);
+  }
+
+  getNotificationConfig(ownerUid: string): OwnerNotificationConfig {
+    const existing = this.notificationConfigs.get(ownerUid);
+    if (existing) return existing;
+    return {
+      ownerUid,
+      telegramEnabled: false,
+      telegramChatId: '',
+      telegramBotId: '',
+      telegramUsername: '',
+      viberEnabled: false,
+      viberBotId: '',
+      viberUserId: '',
+      viberSubscribers: [],
+      fcmPushEnabled: false,
+    };
+  }
+
+  setNotificationConfig(ownerUid: string, config: OwnerNotificationConfig): OwnerNotificationConfig {
+    const clean: OwnerNotificationConfig = {
+      ownerUid,
+      telegramEnabled: Boolean(config.telegramEnabled),
+      telegramChatId: String(config.telegramChatId || '').trim().slice(0, 64),
+      telegramBotId: String(config.telegramBotId || '').trim().slice(0, 128),
+      telegramUsername: String(config.telegramUsername || '').trim().slice(0, 128),
+      viberEnabled: Boolean(config.viberEnabled),
+      viberBotId: String(config.viberBotId || '').trim().slice(0, 128),
+      viberUserId: String(config.viberUserId || '').trim().slice(0, 128),
+      viberSubscribers: Array.isArray(config.viberSubscribers)
+        ? config.viberSubscribers
+            .filter((s) => s && s.botId && s.subscriberId)
+            .slice(0, 30)
+            .map((s) => ({
+              botId: String(s.botId).slice(0, 128),
+              subscriberId: String(s.subscriberId).slice(0, 128),
+              label: String(s.label || '').slice(0, 120),
+              addedAtIso: s.addedAtIso || new Date().toISOString(),
+            }))
+        : [],
+      fcmPushEnabled: Boolean(config.fcmPushEnabled),
+      updatedAtIso: new Date().toISOString(),
+    };
+    this.notificationConfigs.set(ownerUid, clean);
+    this.saveToDisk();
+    return clean;
+  }
+
+  setOwnerBaseUrl(ownerUid: string, baseUrl: string) {
+    const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
+    if (!clean.startsWith('http')) return;
+    if (this.ownerBaseUrls.get(ownerUid) !== clean) {
+      this.ownerBaseUrls.set(ownerUid, clean);
+      this.saveToDisk();
+    }
+  }
+
+  getOwnerBaseUrl(ownerUid: string): string {
+    return this.ownerBaseUrls.get(ownerUid) || '';
+  }
+
+  upsertFcmDevice(params: {
+    ownerUid: string;
+    token: string;
+    deviceLabel?: string;
+    platform?: 'android' | 'web' | 'desktop';
+    userAgent?: string;
+  }): FcmDeviceRecord {
+    const tokenClean = params.token.trim();
+    const deviceId = `fcm_${crypto.createHash('sha256').update(`${params.ownerUid}:${tokenClean}`).digest('hex').slice(0, 20)}`;
+    const nowIso = new Date().toISOString();
+    const existing = this.fcmDevices.get(deviceId);
+    const record: FcmDeviceRecord = {
+      id: deviceId,
+      ownerUid: params.ownerUid,
+      tokenMasked: maskToken(tokenClean),
+      deviceLabel: String(params.deviceLabel || existing?.record.deviceLabel || 'Device').slice(0, 80),
+      platform: params.platform || existing?.record.platform || 'android',
+      userAgent: String(params.userAgent || existing?.record.userAgent || '').slice(0, 260),
+      createdAtIso: existing?.record.createdAtIso || nowIso,
+      lastActiveAt: nowIso,
+    };
+    this.fcmDevices.set(deviceId, {
+      record,
+      encryptedToken: encryptToken(tokenClean),
+    });
+    this.saveToDisk();
+    return record;
+  }
+
+  getFcmDevicesForOwner(ownerUid: string): Array<{ record: FcmDeviceRecord; plainToken: string }> {
+    const out: Array<{ record: FcmDeviceRecord; plainToken: string }> = [];
+    for (const entry of this.fcmDevices.values()) {
+      if (entry.record.ownerUid !== ownerUid) continue;
+      try {
+        out.push({
+          record: entry.record,
+          plainToken: decryptToken(entry.encryptedToken),
+        });
+      } catch {
+        // Skip undecryptable legacy token
+      }
+    }
+    return out.sort((a, b) => b.record.lastActiveAt.localeCompare(a.record.lastActiveAt));
+  }
+
+  removeFcmDevice(deviceId: string, ownerUid: string): boolean {
+    const existing = this.fcmDevices.get(deviceId);
+    if (!existing || existing.record.ownerUid !== ownerUid) return false;
+    this.fcmDevices.delete(deviceId);
+    this.saveToDisk();
+    return true;
+  }
+
+  removeFcmTokens(ownerUid: string, tokensToRemove: string[]) {
+    if (tokensToRemove.length === 0) return;
+    const set = new Set(tokensToRemove);
+    let changed = false;
+    for (const [did, entry] of this.fcmDevices.entries()) {
+      if (entry.record.ownerUid !== ownerUid) continue;
+      try {
+        const plain = decryptToken(entry.encryptedToken);
+        if (set.has(plain)) {
+          this.fcmDevices.delete(did);
+          changed = true;
+        }
+      } catch {
+        this.fcmDevices.delete(did);
+        changed = true;
+      }
+    }
+    if (changed) this.saveToDisk();
+  }
+
+  createNotificationLinkCode(
+    ownerUid: string,
+    channel: 'telegram' | 'viber',
+    botId?: string
+  ): NotificationLinkCodeEntry {
+    const now = Date.now();
+    for (const [k, v] of this.notificationLinkCodes.entries()) {
+      if (v.expiresAtMs <= now) this.notificationLinkCodes.delete(k);
+    }
+    const code = `link_${crypto.randomBytes(5).toString('hex')}`;
+    const entry: NotificationLinkCodeEntry = {
+      code,
+      ownerUid,
+      channel,
+      botId,
+      expiresAtMs: now + 15 * 60_000,
+    };
+    this.notificationLinkCodes.set(code, entry);
+    return entry;
+  }
+
+  consumeNotificationLinkCode(
+    rawText: string,
+    channel: 'telegram' | 'viber'
+  ): NotificationLinkCodeEntry | null {
+    const m = String(rawText || '').match(/(link_[a-f0-9]{10})/i);
+    if (!m) return null;
+    const code = m[1].toLowerCase();
+    const entry = this.notificationLinkCodes.get(code);
+    if (!entry) return null;
+    if (entry.channel !== channel || entry.expiresAtMs <= Date.now()) {
+      if (entry.expiresAtMs <= Date.now()) this.notificationLinkCodes.delete(code);
+      return null;
+    }
+    this.notificationLinkCodes.delete(code);
+    return entry;
+  }
+
+  recordKnownViberSubscriber(
+    ownerUid: string,
+    botId: string,
+    subscriberId: string,
+    name: string,
+    avatarUrl?: string
+  ) {
+    if (!ownerUid || !botId || !subscriberId) return;
+    const existing = this.knownViberSubscribers.get(ownerUid) || [];
+    const filtered = existing.filter(
+      (s) => !(s.botId === botId && s.subscriberId === subscriberId)
+    );
+    filtered.unshift({
+      botId,
+      subscriberId,
+      name: String(name || subscriberId).slice(0, 120),
+      avatarUrl: String(avatarUrl || '').slice(0, 512),
+      lastSeenAt: new Date().toISOString(),
+    });
+    this.knownViberSubscribers.set(ownerUid, filtered.slice(0, 60));
+    this.saveToDisk();
+  }
+
+  getKnownViberSubscribers(ownerUid: string): KnownViberSubscriberRecord[] {
+    return this.knownViberSubscribers.get(ownerUid) || [];
+  }
+
+  hasNotifiedMessage(key: string): boolean {
+    if (!key) return false;
+    return this.notifiedMessageKeys.has(key);
+  }
+
+  markNotifiedMessage(key: string) {
+    if (!key) return;
+    this.notifiedMessageKeys.add(key);
+    if (this.notifiedMessageKeys.size > 2000) {
+      const first = this.notifiedMessageKeys.values().next().value;
+      if (first) this.notifiedMessageKeys.delete(first);
+    }
+    this.saveToDisk();
   }
 }
 

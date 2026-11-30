@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
   MessageSquare,
+  Bookmark,
   Send,
   Bot,
   Sliders,
@@ -26,6 +27,7 @@ import { LoginGate } from './components/LoginGate';
 import { MaintenanceView } from './components/MaintenanceView';
 import { DashboardPage } from './pages/DashboardPage';
 import { InboxPage } from './pages/InboxPage';
+import { SavedNotesPage } from './pages/SavedNotesPage';
 import { BroadcastPage } from './pages/BroadcastPage';
 import { BotManagementPage } from './pages/BotManagementPage';
 import { ChannelSettingsPage } from './pages/ChannelSettingsPage';
@@ -35,6 +37,8 @@ import { BillingAndSupportPage } from './pages/BillingAndSupportPage';
 import { NotificationSettingsPage } from './pages/NotificationSettingsPage';
 import { GeneralSettingsPage } from './pages/GeneralSettingsPage';
 import { AdminPanelPage } from './pages/AdminPanelPage';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import type { NavSection } from './types';
 
 const BASE_NAV_ITEMS: Array<{
@@ -44,6 +48,7 @@ const BASE_NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'inbox', label: 'Inbox', icon: MessageSquare },
+  { id: 'saved_notes', label: 'Saved Notes', icon: Bookmark },
   { id: 'broadcast', label: 'Broadcast', icon: Send },
   { id: 'bots', label: 'Bot Management', icon: Bot },
   { id: 'channels', label: 'Channel Settings', icon: Sliders },
@@ -78,6 +83,74 @@ const AppShell: React.FC = () => {
   const [inboxCustomerId, setInboxCustomerId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [renewalModalOpen, setRenewalModalOpen] = useState(false);
+
+  const navigateTo = useCallback((section: NavSection, customerId?: string) => {
+    if (customerId) {
+      setInboxCustomerId(customerId);
+    }
+    setActiveNav(section);
+    setMobileMenuOpen(false);
+  }, []);
+
+  // Support deep links from Telegram/Viber notifications & Android FCM push notifications
+  useEffect(() => {
+    const applyQueryNavigation = () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const navParam = params.get('nav') as NavSection | null;
+        const custParam = params.get('customerId');
+        const validNavs: NavSection[] = [
+          'dashboard',
+          'inbox',
+          'saved_notes',
+          'broadcast',
+          'bots',
+          'channels',
+          'flows',
+          'customers',
+          'billing',
+          'notifications',
+          'settings',
+          'admin',
+        ];
+        if (custParam) {
+          setInboxCustomerId(custParam);
+          setActiveNav(navParam && validNavs.includes(navParam) ? navParam : 'inbox');
+        } else if (navParam && validNavs.includes(navParam)) {
+          setActiveNav(navParam);
+        }
+        if (navParam || custParam) {
+          params.delete('nav');
+          params.delete('customerId');
+          const remaining = params.toString();
+          const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
+          window.history.replaceState({}, '', cleanUrl);
+        }
+      } catch {
+        // Ignore URL parsing issues
+      }
+    };
+
+    applyQueryNavigation();
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const payload = event.data as { type?: string; customerId?: string; url?: string } | undefined;
+      if (payload?.type === 'OPEN_CUSTOMER_CHAT') {
+        navigateTo('inbox', payload.customerId);
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+    window.addEventListener('popstate', applyQueryNavigation);
+    return () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+      window.removeEventListener('popstate', applyQueryNavigation);
+    };
+  }, [navigateTo]);
 
   const navItems = useMemo(() => {
     if (!isAdmin) return BASE_NAV_ITEMS;
@@ -115,14 +188,6 @@ const AppShell: React.FC = () => {
   }
 
   const totalUnread = customers.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
-
-  const navigateTo = (section: NavSection, customerId?: string) => {
-    if (customerId) {
-      setInboxCustomerId(customerId);
-    }
-    setActiveNav(section);
-    setMobileMenuOpen(false);
-  };
 
   const resolvedNav = activeNav === 'admin' && !isAdmin ? 'dashboard' : activeNav;
   const activeNavMeta = navItems.find((n) => n.id === resolvedNav) || navItems[0];
@@ -313,6 +378,8 @@ const AppShell: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton />
+
             <button
               type="button"
               onClick={() => setRenewalModalOpen(true)}
@@ -394,6 +461,7 @@ const AppShell: React.FC = () => {
 
           {resolvedNav === 'dashboard' && <DashboardPage onNavigate={navigateTo} />}
           {resolvedNav === 'inbox' && <InboxPage initialCustomerId={inboxCustomerId} />}
+          {resolvedNav === 'saved_notes' && <SavedNotesPage onNavigate={navigateTo} />}
           {resolvedNav === 'broadcast' && <BroadcastPage />}
           {resolvedNav === 'bots' && <BotManagementPage />}
           {resolvedNav === 'channels' && <ChannelSettingsPage />}
@@ -405,6 +473,8 @@ const AppShell: React.FC = () => {
           {resolvedNav === 'admin' && isAdmin && <AdminPanelPage />}
         </main>
       </div>
+
+      <OfflineIndicator />
 
       {/* Real-time Toast Notifications */}
       {toastAlerts.length > 0 && (
