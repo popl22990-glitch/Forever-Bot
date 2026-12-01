@@ -14,6 +14,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useLanguage } from '../context/LanguageContext';
 import { BannerSlider } from '../components/BannerSlider';
 import type { NavSection } from '../types';
 
@@ -34,6 +35,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
     flows,
     wsConnected,
   } = useStore();
+  const { t, tf, locale } = useLanguage();
 
   const connectedBots = bots.filter((b) => b.status === 'connected');
   const viberBots = bots.filter((b) => b.platform === 'viber');
@@ -42,6 +44,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
 
   const myLatestPayment = paymentRequests.find((p) => p.uid === user?.uid);
   const paymentStatus = myLatestPayment?.status || userProfile?.lastPaymentStatus || 'none';
+
+  const paymentStatusLabel =
+    paymentStatus === 'approved'
+      ? t.common.approved
+      : paymentStatus === 'pending'
+      ? t.common.pending
+      : paymentStatus === 'rejected'
+      ? t.common.rejected
+      : t.common.none;
 
   const totalUnread = customers.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
   const totalBroadcastSent = broadcasts.reduce((sum, b) => sum + (b.successCount || 0), 0);
@@ -52,11 +63,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
   const recentBroadcasts = broadcasts.slice(0, 4);
 
   const formatDate = (iso?: string) => {
-    if (!iso) return '—';
+    if (!iso) return t.common.na;
     const d = new Date(iso);
     return Number.isNaN(d.getTime())
-      ? '—'
-      : d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
+      ? t.common.na
+      : d.toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' });
   };
 
   const viberPct = subscriptionStatus.isAdmin
@@ -80,46 +91,51 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
 
   const stats = [
     {
-      label: 'Total Customers',
+      label: t.dashboard.kpiCustomers,
       value: customers.length,
-      sub: `${customers.filter((c) => c.platform === 'viber').length} Viber · ${
+      sub: `${customers.filter((c) => c.platform === 'viber').length} ${t.common.viber} · ${
         customers.filter((c) => c.platform === 'telegram').length
       } TG · ${customers.filter((c) => c.platform === 'facebook').length} FB`,
       icon: Users,
       onClick: () => onNavigate('customers'),
     },
     {
-      label: 'Total Messages',
+      label: t.dashboard.kpiMessages,
       value: messages.length,
-      sub: `${messages.filter((m) => m.direction === 'incoming').length} incoming · ${
-        messages.filter((m) => m.direction === 'outgoing').length
-      } outgoing`,
+      sub: tf(t.dashboard.kpiInboundOutbound, {
+        in: messages.filter((m) => m.direction === 'incoming').length,
+        out: messages.filter((m) => m.direction === 'outgoing').length,
+      }),
       icon: MessageSquare,
       onClick: () => onNavigate('inbox'),
     },
     {
-      label: 'Unread Messages',
+      label: t.dashboard.kpiUnread,
       value: totalUnread,
-      sub: totalUnread > 0 ? 'Requires agent response' : 'All conversations caught up',
+      sub: totalUnread > 0 ? t.dashboard.needsAttention : t.dashboard.allCaughtUp,
       icon: MailWarning,
       onClick: () => onNavigate('inbox'),
     },
     {
-      label: 'Connected Channels',
+      label: t.dashboard.kpiChannels,
       value: subscriptionStatus.isAdmin
         ? `${connectedBots.length} / ∞`
         : `${connectedBots.length} / ${subscriptionStatus.maxBots}`,
       sub: subscriptionStatus.isAdmin
-        ? `${viberBots.length} Viber · ${telegramBots.length} TG · ${facebookBots.length} FB (Admin)`
+        ? `${viberBots.length} ${t.common.viber} · ${telegramBots.length} TG · ${facebookBots.length} FB (${t.dashboard.adminWord})`
         : `${viberBots.length}/${subscriptionStatus.maxViberBots} V · ${telegramBots.length}/${subscriptionStatus.maxTelegramBots} TG · ${facebookBots.length}/${subscriptionStatus.maxFacebookPages} FB`,
       icon: Bot,
       onClick: () => onNavigate('bots'),
     },
   ];
 
+  const resolvedPlanName =
+    subscriptionStatus.planName === 'Unactivated'
+      ? t.subscription.unactivatedPlan
+      : subscriptionStatus.planName || t.subscription.unactivatedPlan;
+
   return (
     <div className="space-y-6">
-      {/* Three Promotional Burmese Slider Banners */}
       <BannerSlider onNavigate={onNavigate} />
 
       {/* Subscription & Plan Overview Strip */}
@@ -132,10 +148,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="font-display text-base font-bold text-[#FAF7F2]">
-                  {subscriptionStatus.planName || 'Unactivated'}
+                  {resolvedPlanName}
                 </h2>
                 <span
-                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold capitalize ${
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                     paymentStatus === 'approved'
                       ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
                       : paymentStatus === 'pending'
@@ -145,15 +161,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
                       : 'border-white/15 bg-[#0B0608] text-[#C7B7B2]'
                   }`}
                 >
-                  Payment: {paymentStatus}
+                  {t.dashboard.paymentPrefix} {paymentStatusLabel}
                 </span>
               </div>
               <p className="text-xs text-[#9C8B86] mt-0.5">
                 {subscriptionStatus.isAdmin
-                  ? 'Administrator Workspace · Full Access'
+                  ? t.dashboard.adminWorkspace
                   : subscriptionStatus.active
-                  ? 'Bot auto-reply, Inbox & Broadcast active'
-                  : 'Subscription paused — Renew via Payments & Plans'}
+                  ? t.dashboard.planActiveDesc
+                  : t.dashboard.planPausedDesc}
               </p>
             </div>
           </div>
@@ -164,7 +180,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
             className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2 text-xs font-semibold text-white hover:brightness-110 transition cursor-pointer whitespace-nowrap"
           >
             <CreditCard className="w-3.5 h-3.5" />
-            <span>Submit Payment / Renew</span>
+            <span>{t.dashboard.renewNowBtn}</span>
           </button>
         </div>
 
@@ -172,7 +188,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           <div>
             <p className="text-[#9C8B86] flex items-center gap-1">
               <Calendar className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span>Start Date</span>
+              <span>{t.dashboard.startDate}</span>
             </p>
             <p className="mt-1 font-mono text-[#FAF7F2] tabular-nums">
               {formatDate(subscriptionStatus.planStartDate)}
@@ -181,16 +197,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           <div>
             <p className="text-[#9C8B86] flex items-center gap-1">
               <Calendar className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span>Expiration Date</span>
+              <span>{t.dashboard.expirationDate}</span>
             </p>
             <p className="mt-1 font-mono text-[#FAF7F2] tabular-nums">
-              {subscriptionStatus.isUnlimited ? 'Unlimited' : formatDate(subscriptionStatus.expiresAt)}
+              {subscriptionStatus.isUnlimited ? t.common.unlimited : formatDate(subscriptionStatus.expiresAt)}
             </p>
           </div>
           <div>
             <p className="text-[#9C8B86] flex items-center gap-1">
               <Clock className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span>Remaining Days</span>
+              <span>{t.dashboard.remainingDays}</span>
             </p>
             <p
               className={`mt-1 font-semibold tabular-nums ${
@@ -198,13 +214,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
               }`}
             >
               {subscriptionStatus.isUnlimited
-                ? 'Unlimited'
-                : `${subscriptionStatus.daysRemaining} Days`}
+                ? t.common.unlimited
+                : `${subscriptionStatus.daysRemaining} ${t.common.days}`}
             </p>
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[#C7B7B2] tabular-nums">
-              <span>Viber Bots</span>
+              <span>{t.dashboard.viberBots}</span>
               <span>
                 {viberBots.length} /{' '}
                 {subscriptionStatus.isAdmin ? '∞' : subscriptionStatus.maxViberBots}
@@ -219,7 +235,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[#C7B7B2] tabular-nums">
-              <span>Telegram Bots</span>
+              <span>{t.dashboard.telegramBots}</span>
               <span>
                 {telegramBots.length} /{' '}
                 {subscriptionStatus.isAdmin ? '∞' : subscriptionStatus.maxTelegramBots}
@@ -234,7 +250,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           </div>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[#C7B7B2] tabular-nums">
-              <span>Facebook Pages</span>
+              <span>{t.dashboard.facebookPages}</span>
               <span>
                 {facebookBots.length} /{' '}
                 {subscriptionStatus.isAdmin ? '∞' : subscriptionStatus.maxFacebookPages}
@@ -274,30 +290,30 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
         })}
       </div>
 
-      {/* Broadcast Stats + Online Status + Active Flows */}
+      {/* Broadcast Stats + Online Status + Recent Activity */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="rounded-xl border border-[#D4AF37]/20 bg-[#140A0D] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-              Broadcast Statistics
+              {t.dashboard.broadcastStatsTitle}
             </h3>
             <Send className="w-4 h-4 text-[#EF4444]" />
           </div>
           <div className="grid grid-cols-3 gap-3 border-t border-white/10 pt-4">
             <div>
-              <p className="text-xs text-[#9C8B86]">Campaigns</p>
+              <p className="text-xs text-[#9C8B86]">{t.dashboard.campaigns}</p>
               <p className="mt-1 text-xl font-bold text-[#FAF7F2] tabular-nums">
                 {broadcasts.length}
               </p>
             </div>
             <div>
-              <p className="text-xs text-[#9C8B86]">Delivered</p>
+              <p className="text-xs text-[#9C8B86]">{t.dashboard.delivered}</p>
               <p className="mt-1 text-xl font-bold text-emerald-400 tabular-nums">
                 {totalBroadcastSent}
               </p>
             </div>
             <div>
-              <p className="text-xs text-[#9C8B86]">Failed</p>
+              <p className="text-xs text-[#9C8B86]">{t.dashboard.failed}</p>
               <p className="mt-1 text-xl font-bold text-red-400 tabular-nums">
                 {totalBroadcastFailed}
               </p>
@@ -305,9 +321,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           </div>
           <div className="pt-2">
             {recentBroadcasts.length === 0 ? (
-              <p className="text-xs text-[#9C8B86]">
-                No broadcasts sent yet. Select eligible customers in Broadcast to launch a campaign.
-              </p>
+              <p className="text-xs text-[#9C8B86]">{t.dashboard.noBroadcasts}</p>
             ) : (
               <div className="space-y-2">
                 {recentBroadcasts.map((bc) => (
@@ -329,19 +343,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
         <div className="rounded-xl border border-[#D4AF37]/20 bg-[#140A0D] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-              Online & Channel Status
+              {t.dashboard.onlineStatusTitle}
             </h3>
             <Radio className="w-4 h-4 text-[#D4AF37]" />
           </div>
           <div className="space-y-3 border-t border-white/10 pt-4 text-xs">
             <div className="flex items-center justify-between">
-              <span className="text-[#B8A8A3]">Real-Time Sync Socket</span>
+              <span className="text-[#B8A8A3]">{t.dashboard.realtimeSocket}</span>
               <span className={wsConnected ? 'text-emerald-400 font-medium' : 'text-amber-400 font-medium'}>
-                {wsConnected ? 'Connected' : 'Reconnecting'}
+                {wsConnected ? t.common.connected : t.app.syncReconnecting}
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[#B8A8A3]">Active Automation Flows</span>
+              <span className="text-[#B8A8A3]">{t.dashboard.activeFlows}</span>
               <span className="text-[#FAF7F2] font-medium tabular-nums">
                 {activeFlowsCount} / {flows.length}
               </span>
@@ -349,13 +363,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
             <div className="pt-1 space-y-2">
               {bots.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-[#D4AF37]/25 p-3 text-[#9C8B86]">
-                  No bots connected yet.{' '}
+                  {t.dashboard.noBotsYet}{' '}
                   <button
                     type="button"
                     onClick={() => onNavigate('bots')}
                     className="text-[#FDE68A] underline hover:text-white cursor-pointer"
                   >
-                    Add Viber, Telegram or Facebook channel
+                    {t.dashboard.addChannelLink}
                   </button>
                 </div>
               ) : (
@@ -368,10 +382,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
                       <p className="text-[#FAF7F2] font-medium truncate">{bot.name}</p>
                       <p className="text-[11px] text-[#9C8B86]">
                         {bot.platform === 'viber'
-                          ? 'Viber'
+                          ? t.common.viber
                           : bot.platform === 'facebook'
-                          ? 'Facebook'
-                          : 'Telegram'}{' '}
+                          ? t.common.facebook
+                          : t.common.telegram}{' '}
                         · {bot.syncMode || 'webhook'}
                       </p>
                     </div>
@@ -385,9 +399,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
                       }`}
                     >
                       {bot.status === 'connected'
-                        ? 'Online'
+                        ? t.common.online
                         : bot.status === 'awaiting_config'
-                        ? 'Awaiting Config'
+                        ? t.dashboard.awaitingConfig
                         : bot.status}
                     </span>
                   </div>
@@ -400,22 +414,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
         <div className="rounded-xl border border-[#D4AF37]/20 bg-[#140A0D] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-              Recent Customer Activity
+              {t.dashboard.recentActivityTitle}
             </h3>
             <Activity className="w-4 h-4 text-[#FDE68A]" />
           </div>
           <div className="border-t border-white/10 pt-3">
             {recentCustomers.length === 0 ? (
               <div className="py-6 text-center space-y-2">
-                <p className="text-xs text-[#9C8B86]">
-                  Waiting for real customer interactions from your connected Viber, Telegram, or Facebook Page channels.
-                </p>
+                <p className="text-xs text-[#9C8B86]">{t.dashboard.waitingCustomers}</p>
                 <button
                   type="button"
                   onClick={() => onNavigate('channels')}
                   className="inline-flex items-center gap-1.5 text-xs text-[#FDE68A] hover:underline cursor-pointer"
                 >
-                  Configure Channels <ArrowUpRight className="w-3.5 h-3.5" />
+                  {t.dashboard.configureChannelsLink} <ArrowUpRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             ) : (
@@ -433,22 +445,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
                       </p>
                       <p className="text-[11px] text-[#9C8B86] truncate">
                         {cust.platform === 'viber'
-                          ? 'Viber'
+                          ? t.common.viber
                           : cust.platform === 'facebook'
-                          ? 'Facebook'
-                          : 'Telegram'}{' '}
-                        · {cust.lastMessageText || 'No messages'}
+                          ? t.common.facebook
+                          : t.common.telegram}{' '}
+                        · {cust.lastMessageText || t.dashboard.noMessages}
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
                       {cust.unreadCount > 0 && (
                         <span className="text-xs font-semibold text-[#F59E0B] tabular-nums">
-                          {cust.unreadCount} new
+                          {cust.unreadCount} {t.dashboard.newSuffix}
                         </span>
                       )}
                       {cust.lastMessageAt && (
                         <p className="text-[11px] text-[#7D6C67] font-mono tabular-nums">
-                          {new Date(cust.lastMessageAt).toLocaleTimeString([], {
+                          {new Date(cust.lastMessageAt).toLocaleTimeString(locale, {
                             hour: '2-digit',
                             minute: '2-digit',
                           })}

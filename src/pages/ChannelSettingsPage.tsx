@@ -10,10 +10,12 @@ import {
   Plus,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useLanguage } from '../context/LanguageContext';
 import { authFetch, getApiBaseUrl, parseApiJson } from '../lib/apiClient';
 import type { BotPermissions, BotRecord, Platform, SyncMode } from '../types';
 
 export const ChannelSettingsPage: React.FC = () => {
+  const { t, tf } = useLanguage();
   const {
     workspaceUid,
     bots,
@@ -129,9 +131,9 @@ export const ChannelSettingsPage: React.FC = () => {
         false
       );
       setTokenInput('');
-      setNotice({ type: 'ok', text: 'Channel credentials verified and encrypted.' });
+      setNotice({ type: 'ok', text: t.bots.verifySuccessMsg });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Verification error';
+      const msg = err instanceof Error ? err.message : t.common.error;
       setNotice({ type: 'err', text: msg });
       await logError(
         activeBot.platform === 'viber' ? 'viber_api' : 'telegram_api',
@@ -304,7 +306,7 @@ export const ChannelSettingsPage: React.FC = () => {
       const limitNum = newPlatform === 'viber' ? maxViberBots : maxTelegramBots;
       setNotice({
         type: 'err',
-        text: `Maximum ${limitNum} ${newPlatform} bot(s) reached for your plan. Upgrade in Payments & Plans.`,
+        text: tf(t.bots.quotaReachedErr, { max: limitNum }),
       });
       return;
     }
@@ -325,6 +327,8 @@ export const ChannelSettingsPage: React.FC = () => {
       });
       const json = await parseApiJson<{
         ok: boolean;
+        resolvedBotId?: string;
+        reusedExistingBot?: boolean;
         encryptedToken?: string;
         tokenMasked?: string;
         botPlatformId?: string;
@@ -340,8 +344,9 @@ export const ChannelSettingsPage: React.FC = () => {
       if (!res.ok || !json.ok) {
         throw new Error(json.error || 'Channel token rejected by platform API.');
       }
+      const finalBotId = json.resolvedBotId || botId;
       const created: BotRecord = {
-        id: botId,
+        id: finalBotId,
         ownerUid: workspaceUid,
         name: newName.trim() || json.displayName || `${newPlatform} Channel`,
         platform: newPlatform,
@@ -362,16 +367,16 @@ export const ChannelSettingsPage: React.FC = () => {
           autoCreateCustomer: true,
         },
       };
-      await upsertBot(created, true);
-      setSelectedBotId(botId);
+      await upsertBot(created, !json.reusedExistingBot);
+      setSelectedBotId(finalBotId);
       setNewChannelOpen(false);
       setNewName('');
       setNewToken('');
-      setNotice({ type: 'ok', text: `Channel "${created.name}" connected.` });
+      setNotice({ type: 'ok', text: `${created.name} — ${t.bots.verifySuccessMsg}` });
     } catch (err) {
       setNotice({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to add channel',
+        text: err instanceof Error ? err.message : t.common.error,
       });
     } finally {
       setBusy(false);
@@ -389,10 +394,10 @@ export const ChannelSettingsPage: React.FC = () => {
         <div className="flex items-center justify-between">
           <div>
             <h2 className="font-display text-base font-semibold text-[#FAF7F2]">
-              Configured Channels
+              {t.channels.configuredChannels}
             </h2>
             <p className="text-xs text-[#9C8B86] tabular-nums">
-              {bots.length}/{subscriptionStatus.isAdmin ? '∞' : maxBots} Used ({viberCount} Viber · {telegramCount} TG · {facebookCount} FB)
+              {bots.length}/{subscriptionStatus.isAdmin ? '∞' : maxBots} · {tf(t.channels.usedSummary, { viber: viberCount, tg: telegramCount, fb: facebookCount })}
             </p>
           </div>
           <button
@@ -402,7 +407,7 @@ export const ChannelSettingsPage: React.FC = () => {
             className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            Add
+            {t.channels.addBtn}
           </button>
         </div>
 
@@ -416,15 +421,15 @@ export const ChannelSettingsPage: React.FC = () => {
               onChange={(e) => setNewPlatform(e.target.value as Platform)}
               className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white"
             >
-              <option value="viber">Viber Channel ({viberCount} active)</option>
-              <option value="telegram">Telegram Channel ({telegramCount} active)</option>
+              <option value="viber">{tf(t.channels.viberOptionLabel, { count: viberCount })}</option>
+              <option value="telegram">{tf(t.channels.telegramOptionLabel, { count: telegramCount })}</option>
             </select>
             <input
               type="text"
               required
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="Channel name"
+              placeholder={t.channels.newChannelNamePlaceholder}
               className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white"
             />
             <input
@@ -432,7 +437,7 @@ export const ChannelSettingsPage: React.FC = () => {
               required
               value={newToken}
               onChange={(e) => setNewToken(e.target.value)}
-              placeholder="Official Bot API Token"
+              placeholder={t.channels.newChannelTokenPlaceholder}
               className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs font-mono text-white"
             />
             <button
@@ -440,7 +445,7 @@ export const ChannelSettingsPage: React.FC = () => {
               disabled={busy}
               className="w-full rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] py-2 text-xs font-semibold text-white cursor-pointer"
             >
-              {busy ? 'Connecting...' : 'Connect Channel'}
+              {busy ? t.bots.connectingFbBtn : t.channels.createChannelBtn}
             </button>
           </form>
         )}
@@ -448,7 +453,7 @@ export const ChannelSettingsPage: React.FC = () => {
         <div className="divide-y divide-white/5">
           {bots.length === 0 ? (
             <p className="py-6 text-center text-xs text-[#9C8B86]">
-              No channels connected yet. Click Add to connect Viber or Telegram.
+              {t.bots.noBotsDesc}
             </p>
           ) : (
             bots.map((bot) => {
@@ -467,7 +472,7 @@ export const ChannelSettingsPage: React.FC = () => {
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-[#FAF7F2] truncate">{bot.name}</p>
                     <p className="text-[11px] text-[#9C8B86]">
-                      {bot.platform.toUpperCase()} · {bot.webhookStatus || 'unset'}
+                      {bot.platform.toUpperCase()} · {bot.webhookStatus || t.common.notSet}
                     </p>
                   </div>
                   <span
@@ -475,7 +480,11 @@ export const ChannelSettingsPage: React.FC = () => {
                       bot.status === 'connected' ? 'text-emerald-400' : 'text-amber-400'
                     }`}
                   >
-                    {bot.status}
+                    {bot.status === 'connected'
+                      ? t.common.connected
+                      : bot.status === 'disconnected'
+                      ? t.common.disconnected
+                      : bot.status}
                   </span>
                 </button>
               );
@@ -488,7 +497,7 @@ export const ChannelSettingsPage: React.FC = () => {
       <div className="lg:col-span-8 rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-6 space-y-6">
         {!activeBot ? (
           <div className="py-16 text-center text-xs text-[#9C8B86]">
-            Select or add a Viber or Telegram channel to configure tokens, webhooks, and permissions.
+            {t.channels.noChannelSelected}
           </div>
         ) : (
           <>
@@ -504,15 +513,15 @@ export const ChannelSettingsPage: React.FC = () => {
                 )}
                 <div>
                   <h2 className="font-display text-lg font-semibold text-[#FAF7F2]">
-                    {activeBot.name} — Channel Settings
+                    {activeBot.name} — {t.channels.channelSettingsSuffix}
                   </h2>
                   <p className="text-xs text-[#9C8B86]">
                     {activeBot.platform === 'viber'
-                      ? 'Viber Bot API'
+                      ? t.common.viber
                       : activeBot.platform === 'facebook'
-                      ? 'Facebook Page Messenger (Meta Graph API)'
-                      : 'Telegram Bot API'}{' '}
-                    · {activeBot.botUsername || activeBot.pageCategory || 'No handle'} · ID{' '}
+                      ? t.common.facebook
+                      : t.common.telegram}{' '}
+                    · {activeBot.botUsername || activeBot.pageCategory || '—'} · ID{' '}
                     {activeBot.botPlatformId || '—'}
                   </p>
                 </div>
@@ -523,7 +532,7 @@ export const ChannelSettingsPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 px-3 py-1.5 text-xs text-red-300 hover:bg-red-950/40 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Remove Channel
+                {t.channels.deleteChannelBtn}
               </button>
             </div>
 
@@ -546,7 +555,7 @@ export const ChannelSettingsPage: React.FC = () => {
 
             {activeBot.lastError && (
               <div className="rounded-lg border border-red-500/35 bg-red-950/35 px-4 py-3 text-xs text-red-200">
-                Last API Error: {activeBot.lastError}
+                {t.channels.lastApiErrorPrefix} {activeBot.lastError}
               </div>
             )}
 
@@ -556,17 +565,17 @@ export const ChannelSettingsPage: React.FC = () => {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-[#FDE68A] flex items-center gap-2">
                     <Shield className="w-4 h-4" />
-                    Meta Page Access Token (Encrypted: {activeBot.tokenMasked || 'Linked'})
+                    {t.bots.pageTokenCol} ({activeBot.tokenMasked || t.bots.authorizedBadge})
                   </h3>
                   <span className="text-[11px] text-[#9C8B86]">
-                    Webhook Subscribed:{' '}
+                    {t.channels.webhookSubscribedLabel}{' '}
                     <strong className={activeBot.webhookSubscribed ? 'text-emerald-400' : 'text-amber-400'}>
-                      {activeBot.webhookSubscribed ? 'Yes' : 'Pending'}
+                      {activeBot.webhookSubscribed ? t.common.yes : t.common.pending}
                     </strong>
                   </span>
                 </div>
                 <p className="text-xs text-[#9C8B86]">
-                  Page Access Tokens are managed automatically through official Meta OAuth and stored encrypted on the server.
+                  {t.channels.fbPageConnectedInfo}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -595,7 +604,7 @@ export const ChannelSettingsPage: React.FC = () => {
                     className="inline-flex items-center gap-2 rounded-lg bg-[#1877F2] px-3.5 py-2 text-xs font-semibold text-white hover:brightness-110 cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                    Reconnect &amp; Subscribe Webhook
+                    {t.channels.reconnectSubscribeBtn}
                   </button>
                   {activeBot.status === 'connected' && (
                     <button
@@ -606,11 +615,11 @@ export const ChannelSettingsPage: React.FC = () => {
                         setNotice(null);
                         try {
                           await disconnectFacebookPage(activeBot.id);
-                          setNotice({ type: 'ok', text: 'Facebook Page disconnected from Messenger webhook.' });
+                          setNotice({ type: 'ok', text: `${t.bots.disconnectPageBtn}: ${activeBot.name}` });
                         } catch (err) {
                           setNotice({
                             type: 'err',
-                            text: err instanceof Error ? err.message : 'Disconnect failed',
+                            text: err instanceof Error ? err.message : t.common.error,
                           });
                         } finally {
                           setBusy(false);
@@ -618,7 +627,7 @@ export const ChannelSettingsPage: React.FC = () => {
                       }}
                       className="rounded-lg border border-white/15 px-3.5 py-2 text-xs font-medium text-[#FAF7F2] hover:bg-white/5 cursor-pointer"
                     >
-                      Disconnect Page
+                      {t.bots.disconnectPageBtn}
                     </button>
                   )}
                 </div>
@@ -627,14 +636,14 @@ export const ChannelSettingsPage: React.FC = () => {
               <form onSubmit={handleUpdateTokenAndTest} className="space-y-3">
                 <h3 className="text-sm font-semibold text-[#FDE68A] flex items-center gap-2">
                   <Shield className="w-4 h-4" />
-                  API Token Vault (Masked: {activeBot.tokenMasked || 'Not set'})
+                  {t.channels.credentialsTitle} ({activeBot.tokenMasked || t.common.notSet})
                 </h3>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="password"
                     value={tokenInput}
                     onChange={(e) => setTokenInput(e.target.value)}
-                    placeholder="Enter new API token to rotate, or leave blank to test existing"
+                    placeholder={t.channels.updateTokenPlaceholder}
                     className="flex-1 rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs font-mono text-white focus:border-[#D4AF37] focus:outline-none"
                   />
                   <button
@@ -643,7 +652,7 @@ export const ChannelSettingsPage: React.FC = () => {
                     className="inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                    Test & Save Token
+                    {t.channels.testVerifyBtn}
                   </button>
                 </div>
               </form>
@@ -654,10 +663,10 @@ export const ChannelSettingsPage: React.FC = () => {
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-[#FDE68A] flex items-center gap-2">
                   <Link2 className="w-4 h-4" />
-                  Webhook &amp; Sync Configuration
+                  {t.channels.webhookConfigTitle}
                 </h3>
                 <span className="text-xs text-[#C7B7B2]">
-                  Status: <strong className="text-white">{activeBot.webhookStatus || 'unset'}</strong>
+                  {t.adminPanel.statusCol}: <strong className="text-white">{activeBot.webhookStatus || t.common.notSet}</strong>
                 </span>
               </div>
 
@@ -679,7 +688,7 @@ export const ChannelSettingsPage: React.FC = () => {
                   className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs text-[#FAF7F2] hover:bg-white/5 cursor-pointer"
                 >
                   <Copy className="w-3.5 h-3.5" />
-                  {copied ? 'Copied' : 'Copy'}
+                  {copied ? t.common.copied : t.common.copy}
                 </button>
               </div>
 
@@ -690,7 +699,7 @@ export const ChannelSettingsPage: React.FC = () => {
                   onClick={handleDiagnoseChannel}
                   className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2 text-xs font-medium text-emerald-200 hover:bg-emerald-950/50 cursor-pointer"
                 >
-                  Run Connection &amp; Delivery Diagnostic
+                  {t.channels.diagnoseBtn}
                 </button>
                 {activeBot.platform !== 'facebook' && (
                   <>
@@ -700,7 +709,7 @@ export const ChannelSettingsPage: React.FC = () => {
                       onClick={() => handleWebhookAction('set')}
                       className="rounded-lg border border-[#D4AF37]/40 bg-[#1B0D12] px-3.5 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer"
                     >
-                      Register HTTPS Webhook
+                      {t.channels.saveSetWebhook}
                     </button>
                     {activeBot.platform === 'telegram' && (
                       <button
@@ -709,7 +718,7 @@ export const ChannelSettingsPage: React.FC = () => {
                         onClick={() => handleWebhookAction('polling')}
                         className="rounded-lg border border-white/10 bg-[#0B0608] px-3.5 py-2 text-xs font-medium text-[#FAF7F2] hover:bg-white/5 cursor-pointer"
                       >
-                        Use Live Polling Mode
+                        {t.channels.useLivePolling}
                       </button>
                     )}
                     <button
@@ -718,35 +727,35 @@ export const ChannelSettingsPage: React.FC = () => {
                       onClick={() => handleWebhookAction('remove')}
                       className="rounded-lg border border-red-500/30 px-3.5 py-2 text-xs font-medium text-red-300 hover:bg-red-950/30 cursor-pointer"
                     >
-                      Remove Webhook
+                      {t.channels.removeWebhook}
                     </button>
                   </>
                 )}
               </div>
               <p className="text-[11px] text-[#9C8B86] leading-relaxed">
                 {activeBot.platform === 'facebook'
-                  ? 'Meta Messenger Webhooks require your Callback URL above + Verify Token configured in Meta App Dashboard → Messenger → Webhooks.'
-                  : 'Note: Viber Bot API requires a publicly reachable HTTPS domain (no login proxy). If running inside a private preview URL, Telegram works immediately via Live Polling Mode; for Viber, deploy or configure a public HTTPS domain in General Settings.'}
+                  ? t.channels.fbPageConnectedInfo
+                  : t.channels.viberWebhookHint}
               </p>
             </div>
 
             {/* Individual Bot / Page Permissions */}
             <div className="space-y-3 border-t border-white/10 pt-5">
               <h3 className="text-sm font-semibold text-[#FDE68A]">
-                {activeBot.platform === 'facebook' ? 'Page Messaging Permissions' : 'Individual Bot Permissions'}
+                {t.channels.permissionsTitle}
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 {(
                   [
-                    ['allowBroadcast', 'Allow Broadcast Campaigns'],
+                    ['allowBroadcast', t.bots.permBroadcast],
                     [
                       'allowFlows',
                       activeBot.platform === 'facebook'
-                        ? 'Enable Flow Auto-Replies (OFF = Manual Only)'
-                        : 'Allow Flow Automation Triggers',
+                        ? t.channels.fbManualOnlyNote
+                        : t.bots.permFlows,
                     ],
-                    ['allowMedia', 'Allow Outgoing Images, Audio & Files'],
-                    ['autoCreateCustomer', 'Auto-Register New Customers'],
+                    ['allowMedia', t.bots.permMedia],
+                    ['autoCreateCustomer', t.bots.permAutoCustomer],
                   ] as const
                 ).map(([key, label]) => {
                   const enabled =

@@ -191,10 +191,10 @@ var init_firebaseAuthMiddleware = __esm({
 // src/server/createApp.ts
 init_firebaseAuthMiddleware();
 import express from "express";
-import fs5 from "fs";
-import os2 from "os";
-import path4 from "path";
-import crypto5 from "crypto";
+import fs6 from "fs";
+import os3 from "os";
+import path5 from "path";
+import crypto6 from "crypto";
 import multer from "multer";
 
 // src/server/cryptoVault.ts
@@ -2137,8 +2137,606 @@ async function executeFlow(flow, ctx) {
   return { executed: steps.length > 0, steps };
 }
 
-// src/server/pushNotifier.ts
+// src/server/emailAuthRoutes.ts
+init_firebaseConfig();
+import crypto5 from "crypto";
 import fs4 from "fs";
+import os2 from "os";
+import path4 from "path";
+import nodemailer from "nodemailer";
+var OTP_TTL_MS = 10 * 60 * 1e3;
+var RESEND_COOLDOWN_MS = 60 * 1e3;
+var MAX_OTP_ATTEMPTS = 5;
+var IS_SERVERLESS2 = Boolean(
+  process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+var OTP_STORE_PATH = IS_SERVERLESS2 ? path4.join(os2.tmpdir(), "foreverbot-email-otp.json") : path4.resolve(process.cwd(), ".data", "email-otp-store.json");
+var otpMemoryStore = /* @__PURE__ */ new Map();
+var otpStoreLoaded = false;
+function loadOtpStore() {
+  if (otpStoreLoaded) return;
+  otpStoreLoaded = true;
+  try {
+    if (!fs4.existsSync(OTP_STORE_PATH)) return;
+    const raw = fs4.readFileSync(OTP_STORE_PATH, "utf8");
+    const parsed = JSON.parse(raw);
+    const now = Date.now();
+    for (const [k, rec] of Object.entries(parsed)) {
+      if (rec && rec.expiresAtMs > now) {
+        otpMemoryStore.set(k, rec);
+      }
+    }
+  } catch {
+  }
+}
+function saveOtpStore() {
+  const now = Date.now();
+  const obj = {};
+  for (const [k, rec] of otpMemoryStore.entries()) {
+    if (rec.expiresAtMs > now) {
+      obj[k] = rec;
+    } else {
+      otpMemoryStore.delete(k);
+    }
+  }
+  try {
+    const dir = path4.dirname(OTP_STORE_PATH);
+    if (!fs4.existsSync(dir)) {
+      fs4.mkdirSync(dir, { recursive: true });
+    }
+    fs4.writeFileSync(OTP_STORE_PATH, JSON.stringify(obj, null, 2), { mode: 384 });
+  } catch {
+  }
+}
+function normalizeEmail(raw) {
+  return String(raw || "").trim().toLowerCase();
+}
+function isValidEmail(email) {
+  if (!email || email.length > 254) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+}
+function hashOtpCode(salt, code) {
+  return crypto5.createHash("sha256").update(`${salt}:${code}`).digest("hex");
+}
+function verifyOtpHash(rec, candidateCode) {
+  const candidateHash = hashOtpCode(rec.salt, candidateCode);
+  const a = Buffer.from(rec.codeHash, "hex");
+  const b = Buffer.from(candidateHash, "hex");
+  if (a.length !== b.length) return false;
+  return crypto5.timingSafeEqual(a, b);
+}
+async function getAdminAuthInstance() {
+  const [{ cert, getApp: getApp2, getApps, initializeApp }, { getAuth }] = await Promise.all([
+    import("firebase-admin/app"),
+    import("firebase-admin/auth")
+  ]);
+  if (!getApps().length) {
+    const firebaseConfig2 = getServerFirebaseConfig();
+    const saJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+    if (saJson) {
+      const parsed = JSON.parse(saJson);
+      initializeApp({
+        credential: cert(parsed),
+        projectId: parsed.project_id || firebaseConfig2.projectId
+      });
+    } else {
+      initializeApp({ projectId: firebaseConfig2.projectId });
+    }
+  }
+  return getAuth(getApp2());
+}
+function isAdminIamOrInitError(err) {
+  const code = String(err?.code || "");
+  const msg = String(err?.message || "").toLowerCase();
+  return code === "auth/internal-error" || code === "app/invalid-credential" || msg.includes("permission") || msg.includes("credential") || msg.includes("insufficient") || msg.includes("forbidden") || msg.includes("access token");
+}
+async function lookupEmailAccount(email) {
+  try {
+    const adminAuth = await getAdminAuthInstance();
+    const userRecord = await adminAuth.getUserByEmail(email);
+    return {
+      exists: true,
+      uid: userRecord.uid,
+      emailVerified: userRecord.emailVerified,
+      providers: userRecord.providerData.map((p) => p.providerId),
+      adminAvailable: true
+    };
+  } catch (err) {
+    const code = String(err?.code || "");
+    if (code === "auth/user-not-found") {
+      return {
+        exists: false,
+        providers: [],
+        adminAvailable: true
+      };
+    }
+    if (!isAdminIamOrInitError(err)) {
+      throw err;
+    }
+  }
+  const { apiKey } = getServerFirebaseConfig();
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        identifier: email,
+        continueUri: "https://gen-lang-client-0250089335.web.app"
+      })
+    }
+  );
+  if (!res.ok) {
+    return { exists: false, providers: [], adminAvailable: false };
+  }
+  const data = await res.json();
+  return {
+    exists: Boolean(data.registered),
+    providers: Array.isArray(data.signinMethods) ? data.signinMethods : [],
+    adminAvailable: false
+  };
+}
+function stripEnvQuotes(raw) {
+  return String(raw || "").trim().replace(/^["']|["']$/g, "").trim();
+}
+function getSmtpConfig() {
+  const user = stripEnvQuotes(process.env.SMTP_USER);
+  let pass = stripEnvQuotes(process.env.SMTP_PASS);
+  const rawHost = stripEnvQuotes(process.env.SMTP_HOST);
+  const isGmailUser = user.toLowerCase().endsWith("@gmail.com");
+  const host = rawHost || (isGmailUser ? "smtp.gmail.com" : "");
+  if (!host || !user || !pass) {
+    return null;
+  }
+  if (host.toLowerCase() === "smtp.gmail.com") {
+    pass = pass.replace(/\s+/g, "");
+  }
+  const rawPort = Number(stripEnvQuotes(process.env.SMTP_PORT) || (host === "smtp.gmail.com" ? 465 : 587));
+  const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 587;
+  const secureEnv = stripEnvQuotes(process.env.SMTP_SECURE).toLowerCase();
+  const secure = secureEnv === "true" ? true : secureEnv === "false" ? false : port === 465;
+  const from = stripEnvQuotes(process.env.SMTP_FROM) || `ForeverBot <${user}>`;
+  return { host, port, secure, user, pass, from };
+}
+async function sendOtpEmail(toEmail, otpCode, purpose) {
+  const smtp = getSmtpConfig();
+  if (!smtp) {
+    const err = new Error("SMTP email service is not configured on the server.");
+    err.code = "SMTP_NOT_CONFIGURED";
+    throw err;
+  }
+  const transporter = nodemailer.createTransport({
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    auth: {
+      user: smtp.user,
+      pass: smtp.pass
+    }
+  });
+  const actionTitle = purpose === "register" ? "Verify Your Email to Complete Registration" : "Verify Your ForeverBot Account Email";
+  const html = `
+    <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #0B0608; color: #FAF7F2; border: 1px solid #D4AF37; border-radius: 16px; overflow: hidden;">
+      <div style="background: linear-gradient(135deg, #991B1B, #B45309); padding: 20px 24px;">
+        <h1 style="margin: 0; font-size: 18px; color: #FFFFFF; letter-spacing: 0.5px;">FOREVER BOT</h1>
+        <p style="margin: 4px 0 0; font-size: 12px; color: #FDE68A;">${actionTitle}</p>
+      </div>
+      <div style="padding: 24px;">
+        <p style="margin: 0 0 14px; font-size: 14px; line-height: 1.6; color: #E5D5CF;">
+          Use the 6-digit verification code below to verify your email address:
+        </p>
+        <div style="background: #140A0D; border: 1px solid rgba(212, 175, 55, 0.45); border-radius: 12px; padding: 18px; text-align: center; margin: 16px 0;">
+          <span style="font-family: monospace; font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #FDE68A;">
+            ${otpCode}
+          </span>
+        </div>
+        <p style="margin: 0 0 8px; font-size: 12px; color: #C7B7B2;">
+          This verification code expires in <strong>10 minutes</strong>.
+        </p>
+        <p style="margin: 0; font-size: 12px; color: #9C8B86;">
+          If you did not request this code, you can safely ignore this email.
+        </p>
+      </div>
+    </div>
+  `;
+  const text = `FOREVER BOT - ${actionTitle}
+
+Your verification code: ${otpCode}
+
+This code expires in 10 minutes. If you did not request this, please ignore this email.`;
+  await transporter.sendMail({
+    from: smtp.from,
+    to: toEmail,
+    subject: `${otpCode} is your ForeverBot verification code`,
+    text,
+    html
+  });
+}
+function issueOtpRecord(email, purpose) {
+  loadOtpStore();
+  const key = `${purpose}:${email}`;
+  const now = Date.now();
+  const existing = otpMemoryStore.get(key);
+  if (existing && existing.resendAfterMs > now) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((existing.resendAfterMs - now) / 1e3));
+    const err = new Error(
+      `Please wait ${retryAfterSeconds} seconds before requesting another verification code.`
+    );
+    err.code = "RESEND_COOLDOWN";
+    err.retryAfterSeconds = retryAfterSeconds;
+    throw err;
+  }
+  const otpCode = crypto5.randomInt(1e5, 1e6).toString();
+  const salt = crypto5.randomBytes(16).toString("hex");
+  const record = {
+    key,
+    email,
+    purpose,
+    salt,
+    codeHash: hashOtpCode(salt, otpCode),
+    expiresAtMs: now + OTP_TTL_MS,
+    resendAfterMs: now + RESEND_COOLDOWN_MS,
+    attempts: 0,
+    createdAtMs: now
+  };
+  otpMemoryStore.set(key, record);
+  saveOtpStore();
+  return { record, otpCode };
+}
+function validateAndConsumeOtp(email, purpose, rawCode, consumeImmediately = false) {
+  loadOtpStore();
+  const key = `${purpose}:${email}`;
+  const rec = otpMemoryStore.get(key);
+  const cleanCode = rawCode.replace(/\s+/g, "").trim();
+  if (!/^\d{6}$/.test(cleanCode)) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_OTP_FORMAT",
+      error: "Please enter a valid 6-digit verification code."
+    };
+  }
+  if (!rec) {
+    return {
+      ok: false,
+      status: 400,
+      code: "OTP_NOT_FOUND",
+      error: "No active verification code found. Please request a new code."
+    };
+  }
+  if (Date.now() > rec.expiresAtMs) {
+    otpMemoryStore.delete(key);
+    saveOtpStore();
+    return {
+      ok: false,
+      status: 410,
+      code: "OTP_EXPIRED",
+      error: "Verification code has expired. Please request a new code."
+    };
+  }
+  if (rec.attempts >= MAX_OTP_ATTEMPTS) {
+    otpMemoryStore.delete(key);
+    saveOtpStore();
+    return {
+      ok: false,
+      status: 429,
+      code: "OTP_TOO_MANY_ATTEMPTS",
+      error: "Too many invalid code attempts. Please request a new verification code."
+    };
+  }
+  if (!verifyOtpHash(rec, cleanCode)) {
+    rec.attempts += 1;
+    saveOtpStore();
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_OTP",
+      error: `Incorrect verification code. ${Math.max(0, MAX_OTP_ATTEMPTS - rec.attempts)} attempt(s) remaining.`
+    };
+  }
+  if (consumeImmediately) {
+    otpMemoryStore.delete(key);
+    saveOtpStore();
+  }
+  return { ok: true, key };
+}
+function mountEmailAuthRoutes(app, createRateLimiter2) {
+  const authOtpLimiter = createRateLimiter2(20, 15 * 60 * 1e3);
+  app.post("/api/auth/register/send-code", authOtpLimiter, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const email = normalizeEmail(body.email);
+      const password = String(body.password || "");
+      const confirmPassword = String(body.confirmPassword || "");
+      if (!isValidEmail(email)) {
+        res.status(400).json({
+          ok: false,
+          code: "INVALID_EMAIL",
+          error: "Please enter a valid email address."
+        });
+        return;
+      }
+      if (password.length < 6) {
+        res.status(400).json({
+          ok: false,
+          code: "WEAK_PASSWORD",
+          error: "Password must be at least 6 characters long."
+        });
+        return;
+      }
+      if (password !== confirmPassword) {
+        res.status(400).json({
+          ok: false,
+          code: "PASSWORD_MISMATCH",
+          error: "Password and Confirm Password do not match."
+        });
+        return;
+      }
+      const account = await lookupEmailAccount(email);
+      if (account.exists) {
+        const hasGoogle = account.providers.includes("google.com");
+        res.status(409).json({
+          ok: false,
+          code: hasGoogle ? "EMAIL_EXISTS_GOOGLE" : "EMAIL_ALREADY_EXISTS",
+          providers: account.providers,
+          error: hasGoogle ? 'An account with this email already uses Google Sign-In. Click "Continue with Google" to log in.' : "An account with this email already exists. Please sign in instead."
+        });
+        return;
+      }
+      if (!getSmtpConfig()) {
+        res.status(503).json({
+          ok: false,
+          code: "SMTP_NOT_CONFIGURED",
+          error: "Email delivery service (SMTP) is not configured on this server yet. Contact the administrator or continue with Google Sign-In."
+        });
+        return;
+      }
+      const { record, otpCode } = issueOtpRecord(email, "register");
+      try {
+        await sendOtpEmail(email, otpCode, "register");
+      } catch (mailErr) {
+        otpMemoryStore.delete(record.key);
+        saveOtpStore();
+        res.status(502).json({
+          ok: false,
+          code: "SMTP_SEND_FAILED",
+          error: mailErr instanceof Error ? `Failed to send verification email: ${mailErr.message}` : "Failed to deliver verification email."
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1e3),
+        resendCooldownSeconds: Math.floor(RESEND_COOLDOWN_MS / 1e3)
+      });
+    } catch (error) {
+      const errCode = String(error?.code || "");
+      if (errCode === "RESEND_COOLDOWN") {
+        res.status(429).json({
+          ok: false,
+          code: "RESEND_COOLDOWN",
+          retryAfterSeconds: error.retryAfterSeconds || 60,
+          error: error.message
+        });
+        return;
+      }
+      res.status(500).json({
+        ok: false,
+        code: "AUTH_SEND_CODE_ERROR",
+        error: error instanceof Error ? error.message : "Unable to send verification code."
+      });
+    }
+  });
+  app.post("/api/auth/register/verify-code", authOtpLimiter, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const email = normalizeEmail(body.email);
+      const code = String(body.code || "");
+      const password = String(body.password || "");
+      const displayName = String(body.displayName || "").trim().slice(0, 120);
+      if (!isValidEmail(email)) {
+        res.status(400).json({
+          ok: false,
+          code: "INVALID_EMAIL",
+          error: "Invalid email address."
+        });
+        return;
+      }
+      if (password.length < 6) {
+        res.status(400).json({
+          ok: false,
+          code: "WEAK_PASSWORD",
+          error: "Password must be at least 6 characters long."
+        });
+        return;
+      }
+      const check = validateAndConsumeOtp(email, "register", code, false);
+      if (check.ok === false) {
+        res.status(check.status).json({
+          ok: false,
+          code: check.code,
+          error: check.error
+        });
+        return;
+      }
+      try {
+        const adminAuth = await getAdminAuthInstance();
+        const created = await adminAuth.createUser({
+          email,
+          password,
+          displayName: displayName || email.split("@")[0] || "User",
+          emailVerified: true
+        });
+        otpMemoryStore.delete(check.key);
+        saveOtpStore();
+        let customToken = "";
+        try {
+          customToken = await adminAuth.createCustomToken(created.uid);
+        } catch {
+        }
+        res.json({
+          ok: true,
+          uid: created.uid,
+          email: created.email,
+          customToken: customToken || void 0,
+          needsPasswordSignIn: !customToken
+        });
+      } catch (adminErr) {
+        const errCode = String(adminErr?.code || "");
+        if (errCode === "auth/email-already-exists") {
+          otpMemoryStore.delete(check.key);
+          saveOtpStore();
+          res.status(409).json({
+            ok: false,
+            code: "EMAIL_ALREADY_EXISTS",
+            error: "An account with this email already exists. Please sign in instead."
+          });
+          return;
+        }
+        if (errCode === "auth/invalid-password") {
+          res.status(400).json({
+            ok: false,
+            code: "WEAK_PASSWORD",
+            error: "Password is invalid or too weak (minimum 6 characters)."
+          });
+          return;
+        }
+        if (isAdminIamOrInitError(adminErr)) {
+          res.status(503).json({
+            ok: false,
+            code: "FIREBASE_ADMIN_IAM_REQUIRED",
+            error: "Server Firebase Admin Auth permissions are not enabled yet (roles/firebaseauth.admin or FIREBASE_SERVICE_ACCOUNT_JSON required)."
+          });
+          return;
+        }
+        throw adminErr;
+      }
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        code: "REGISTER_VERIFY_FAILED",
+        error: error instanceof Error ? error.message : "Unable to complete account registration."
+      });
+    }
+  });
+  app.post("/api/auth/verification/send-code", authOtpLimiter, async (req, res) => {
+    try {
+      const email = normalizeEmail(req.body?.email);
+      if (!isValidEmail(email)) {
+        res.status(400).json({
+          ok: false,
+          code: "INVALID_EMAIL",
+          error: "Please enter a valid email address."
+        });
+        return;
+      }
+      const account = await lookupEmailAccount(email);
+      if (!account.exists) {
+        res.status(404).json({
+          ok: false,
+          code: "USER_NOT_FOUND",
+          error: "No account found with this email address."
+        });
+        return;
+      }
+      if (account.emailVerified) {
+        res.status(400).json({
+          ok: false,
+          code: "ALREADY_VERIFIED",
+          error: "This email address is already verified. You can sign in now."
+        });
+        return;
+      }
+      if (!getSmtpConfig()) {
+        res.status(503).json({
+          ok: false,
+          code: "SMTP_NOT_CONFIGURED",
+          error: "Email delivery service (SMTP) is not configured on this server yet."
+        });
+        return;
+      }
+      const { record, otpCode } = issueOtpRecord(email, "verify_existing");
+      try {
+        await sendOtpEmail(email, otpCode, "verify_existing");
+      } catch (mailErr) {
+        otpMemoryStore.delete(record.key);
+        saveOtpStore();
+        res.status(502).json({
+          ok: false,
+          code: "SMTP_SEND_FAILED",
+          error: mailErr instanceof Error ? `Failed to send verification email: ${mailErr.message}` : "Failed to deliver verification email."
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1e3),
+        resendCooldownSeconds: Math.floor(RESEND_COOLDOWN_MS / 1e3)
+      });
+    } catch (error) {
+      const errCode = String(error?.code || "");
+      if (errCode === "RESEND_COOLDOWN") {
+        res.status(429).json({
+          ok: false,
+          code: "RESEND_COOLDOWN",
+          retryAfterSeconds: error.retryAfterSeconds || 60,
+          error: error.message
+        });
+        return;
+      }
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : "Unable to send verification code."
+      });
+    }
+  });
+  app.post("/api/auth/verification/verify-code", authOtpLimiter, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const email = normalizeEmail(body.email);
+      const code = String(body.code || "");
+      if (!isValidEmail(email)) {
+        res.status(400).json({ ok: false, code: "INVALID_EMAIL", error: "Invalid email address." });
+        return;
+      }
+      const check = validateAndConsumeOtp(email, "verify_existing", code, false);
+      if (check.ok === false) {
+        res.status(check.status).json({
+          ok: false,
+          code: check.code,
+          error: check.error
+        });
+        return;
+      }
+      try {
+        const adminAuth = await getAdminAuthInstance();
+        const userRecord = await adminAuth.getUserByEmail(email);
+        await adminAuth.updateUser(userRecord.uid, { emailVerified: true });
+        otpMemoryStore.delete(check.key);
+        saveOtpStore();
+        res.json({ ok: true });
+      } catch (adminErr) {
+        if (isAdminIamOrInitError(adminErr)) {
+          res.status(503).json({
+            ok: false,
+            code: "FIREBASE_ADMIN_IAM_REQUIRED",
+            error: "Server Firebase Admin Auth permissions are not enabled yet (roles/firebaseauth.admin or FIREBASE_SERVICE_ACCOUNT_JSON required)."
+          });
+          return;
+        }
+        throw adminErr;
+      }
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : "Verification failed."
+      });
+    }
+  });
+}
+
+// src/server/pushNotifier.ts
+import fs5 from "fs";
 init_firebaseConfig();
 
 // src/server/firestoreRest.ts
@@ -3230,7 +3828,7 @@ async function checkFcmServerHealth(force = false) {
   try {
     const hasSaJson = Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim());
     const credsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
-    const hasCredsFile = Boolean(credsPath && fs4.existsSync(credsPath));
+    const hasCredsFile = Boolean(credsPath && fs5.existsSync(credsPath));
     const app = await getFirebaseAdminApp();
     if (hasSaJson || hasCredsFile) {
       fcmHealthCache = {
@@ -3716,7 +4314,8 @@ function evaluateSubscription(profile, email) {
       planName,
       planStartDate,
       expiresAt: "",
-      reason: ""
+      reason: "",
+      reasonCode: ""
     };
   }
   if (profile?.isLifetime) {
@@ -3734,7 +4333,8 @@ function evaluateSubscription(profile, email) {
       planName,
       planStartDate,
       expiresAt: "",
-      reason: ""
+      reason: "",
+      reasonCode: ""
     };
   }
   if (!profile || !profile.expiresAt) {
@@ -3752,7 +4352,8 @@ function evaluateSubscription(profile, email) {
       planName,
       planStartDate,
       expiresAt: "",
-      reason: "\u101E\u1004\u1037\u103A\u1021\u1000\u1031\u102C\u1004\u1037\u103A\u1021\u1010\u103D\u1000\u103A \u1021\u101E\u102F\u1036\u1038\u1015\u103C\u102F\u101B\u1000\u103A (Days) \u1019\u101E\u1010\u103A\u1019\u103E\u1010\u103A\u101B\u101E\u1031\u1038\u1015\u102B\u104B Bot/Page \u1001\u103B\u102D\u1010\u103A\u1006\u1000\u103A\u1001\u103C\u1004\u103A\u1038/\u1016\u103C\u102F\u1010\u103A\u1001\u103C\u1004\u103A\u1038\u101E\u102C \u1015\u103C\u102F\u101C\u102F\u1015\u103A\u1014\u102D\u102F\u1004\u103A\u1015\u103C\u102E\u1038 \u1005\u102C\u1015\u103C\u1014\u103A\u1001\u103C\u1004\u103A\u1038\u1014\u103E\u1004\u1037\u103A Broadcast \u1015\u102D\u102F\u1037\u1001\u103C\u1004\u103A\u1038 \u1015\u102D\u1010\u103A\u1011\u102C\u1038\u1015\u102B\u101E\u100A\u103A\u104B"
+      reason: "\u101E\u1004\u1037\u103A\u1021\u1000\u1031\u102C\u1004\u1037\u103A\u1021\u1010\u103D\u1000\u103A \u1021\u101E\u102F\u1036\u1038\u1015\u103C\u102F\u101B\u1000\u103A (Days) \u1019\u101E\u1010\u103A\u1019\u103E\u1010\u103A\u101B\u101E\u1031\u1038\u1015\u102B\u104B Bot/Page \u1001\u103B\u102D\u1010\u103A\u1006\u1000\u103A\u1001\u103C\u1004\u103A\u1038/\u1016\u103C\u102F\u1010\u103A\u1001\u103C\u1004\u103A\u1038\u101E\u102C \u1015\u103C\u102F\u101C\u102F\u1015\u103A\u1014\u102D\u102F\u1004\u103A\u1015\u103C\u102E\u1038 \u1005\u102C\u1015\u103C\u1014\u103A\u1001\u103C\u1004\u103A\u1038\u1014\u103E\u1004\u1037\u103A Broadcast \u1015\u102D\u102F\u1037\u1001\u103C\u1004\u103A\u1038 \u1015\u102D\u1010\u103A\u1011\u102C\u1038\u1015\u102B\u101E\u100A\u103A\u104B",
+      reasonCode: "pending_activation"
     };
   }
   const expiresMs = Date.parse(profile.expiresAt);
@@ -3772,7 +4373,8 @@ function evaluateSubscription(profile, email) {
       planName,
       planStartDate,
       expiresAt: profile.expiresAt,
-      reason: "\u101E\u1004\u1037\u103A\u1021\u1000\u1031\u102C\u1004\u1037\u103A \u101E\u1000\u103A\u1010\u1019\u103A\u1038\u101B\u1000\u103A\u1015\u103C\u100A\u1037\u103A\u101E\u103D\u102C\u1038\u1015\u102B\u1015\u103C\u102E\u104B Bot/Page \u1001\u103B\u102D\u1010\u103A\u1006\u1000\u103A/\u1016\u103C\u102F\u1010\u103A\u1001\u103C\u1004\u103A\u1038 \u1006\u1000\u103A\u101C\u1000\u103A\u101C\u102F\u1015\u103A\u1014\u102D\u102F\u1004\u103A\u101E\u1031\u102C\u103A\u101C\u100A\u103A\u1038 \u1005\u102C\u1015\u103C\u1014\u103A\u1001\u103C\u1004\u103A\u1038\u1014\u103E\u1004\u1037\u103A Broadcast \u1015\u102D\u102F\u1037\u1001\u103C\u1004\u103A\u1038 \u1015\u102D\u1010\u103A\u1011\u102C\u1038\u1015\u102B\u101E\u100A\u103A\u104B"
+      reason: "\u101E\u1004\u1037\u103A\u1021\u1000\u1031\u102C\u1004\u1037\u103A \u101E\u1000\u103A\u1010\u1019\u103A\u1038\u101B\u1000\u103A\u1015\u103C\u100A\u1037\u103A\u101E\u103D\u102C\u1038\u1015\u102B\u1015\u103C\u102E\u104B Bot/Page \u1001\u103B\u102D\u1010\u103A\u1006\u1000\u103A/\u1016\u103C\u102F\u1010\u103A\u1001\u103C\u1004\u103A\u1038 \u1006\u1000\u103A\u101C\u1000\u103A\u101C\u102F\u1015\u103A\u1014\u102D\u102F\u1004\u103A\u101E\u1031\u102C\u103A\u101C\u100A\u103A\u1038 \u1005\u102C\u1015\u103C\u1014\u103A\u1001\u103C\u1004\u103A\u1038\u1014\u103E\u1004\u1037\u103A Broadcast \u1015\u102D\u102F\u1037\u1001\u103C\u1004\u103A\u1038 \u1015\u102D\u1010\u103A\u1011\u102C\u1038\u1015\u102B\u101E\u100A\u103A\u104B",
+      reasonCode: "expired"
     };
   }
   const daysRemaining = Math.max(1, Math.ceil(msLeft / (24 * 60 * 60 * 1e3)));
@@ -3790,7 +4392,8 @@ function evaluateSubscription(profile, email) {
     planName,
     planStartDate,
     expiresAt: profile.expiresAt,
-    reason: ""
+    reason: "",
+    reasonCode: ""
   };
 }
 var DEFAULT_PRICING_CONFIG = {
@@ -3865,14 +4468,14 @@ var DEFAULT_MAINTENANCE_CONFIG = {
 };
 
 // src/server/createApp.ts
-var IS_SERVERLESS2 = Boolean(
+var IS_SERVERLESS3 = Boolean(
   process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME
 );
 var PORT = Number(process.env.PORT || 3e3);
-var UPLOAD_DIR = IS_SERVERLESS2 ? path4.join(os2.tmpdir(), "forever-bot-uploads") : path4.resolve(process.cwd(), ".data", "uploads");
+var UPLOAD_DIR = IS_SERVERLESS3 ? path5.join(os3.tmpdir(), "forever-bot-uploads") : path5.resolve(process.cwd(), ".data", "uploads");
 try {
-  if (!fs5.existsSync(UPLOAD_DIR)) {
-    fs5.mkdirSync(UPLOAD_DIR, { recursive: true });
+  if (!fs6.existsSync(UPLOAD_DIR)) {
+    fs6.mkdirSync(UPLOAD_DIR, { recursive: true });
   }
 } catch {
 }
@@ -3937,21 +4540,21 @@ var upload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => {
       try {
-        if (!fs5.existsSync(UPLOAD_DIR)) {
-          fs5.mkdirSync(UPLOAD_DIR, { recursive: true });
+        if (!fs6.existsSync(UPLOAD_DIR)) {
+          fs6.mkdirSync(UPLOAD_DIR, { recursive: true });
         }
       } catch {
       }
       cb(null, UPLOAD_DIR);
     },
     filename: (_req, file, cb) => {
-      const rawExt = path4.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, "").slice(0, 12);
-      const safeName = `${Date.now()}_${crypto5.randomBytes(6).toString("hex")}${rawExt}`;
+      const rawExt = path5.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, "").slice(0, 12);
+      const safeName = `${Date.now()}_${crypto6.randomBytes(6).toString("hex")}${rawExt}`;
       cb(null, safeName);
     }
   }),
   fileFilter: (_req, file, cb) => {
-    const ext = path4.extname(file.originalname).toLowerCase();
+    const ext = path5.extname(file.originalname).toLowerCase();
     const mime = (file.mimetype || "").toLowerCase();
     if (BLOCKED_UPLOAD_EXTS.has(ext) || BLOCKED_UPLOAD_MIMES.has(mime)) {
       cb(new Error("Disallowed file type for security reasons."));
@@ -4000,7 +4603,7 @@ function createApp(hooks = {}) {
   const sessionCheckCache = /* @__PURE__ */ new Map();
   function emitSecurityEvent(params, authHeader) {
     const evt = {
-      id: `sec_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`,
+      id: `sec_${Date.now()}_${crypto6.randomBytes(4).toString("hex")}`,
       ...params,
       message: maskSensitiveText(params.message).slice(0, 500),
       details: params.details ? maskSensitiveText(params.details).slice(0, 1800) : "",
@@ -4013,7 +4616,7 @@ function createApp(hooks = {}) {
   }
   function emitAdminAudit(req, params) {
     const log = {
-      id: `aud_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`,
+      id: `aud_${Date.now()}_${crypto6.randomBytes(4).toString("hex")}`,
       actorUid: req.user?.uid || "system",
       actorEmail: req.user?.email || "system",
       action: params.action.slice(0, 120),
@@ -4138,7 +4741,7 @@ function createApp(hooks = {}) {
     setHeaders: (res, filePath) => {
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; media-src 'self' data:; sandbox;");
-      const ext = path4.extname(filePath).toLowerCase();
+      const ext = path5.extname(filePath).toLowerCase();
       if (![".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp3", ".ogg", ".wav", ".m4a", ".mp4"].includes(ext)) {
         res.setHeader("Content-Disposition", "attachment");
       }
@@ -4351,8 +4954,8 @@ function createApp(hooks = {}) {
     }
     runtimeVault.markMessageProcessed(dedupeId);
     const customerId = buildCustomerId(bot.id, platformUserId);
-    const messageId = `msg_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`;
-    const useDirectFirestore = Boolean(authHeader) && (IS_SERVERLESS2 || !hasActiveWsClient(bot.ownerUid));
+    const messageId = `msg_${Date.now()}_${crypto6.randomBytes(4).toString("hex")}`;
+    const useDirectFirestore = Boolean(authHeader) && (IS_SERVERLESS3 || !hasActiveWsClient(bot.ownerUid));
     let persistedDirect = false;
     if (useDirectFirestore) {
       persistedDirect = await persistIncomingMessageToFirestore({
@@ -4432,7 +5035,7 @@ function createApp(hooks = {}) {
             customerId,
             incomingText: text,
             onOutgoingMessage: (outMsg) => {
-              const outId = `msg_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`;
+              const outId = `msg_${Date.now()}_${crypto6.randomBytes(4).toString("hex")}`;
               const outIso = (/* @__PURE__ */ new Date()).toISOString();
               const outPayload = {
                 ownerUid: bot.ownerUid,
@@ -4662,7 +5265,7 @@ function createApp(hooks = {}) {
     res.json({
       ok: true,
       service: "FOREVER BOT API",
-      runtime: IS_SERVERLESS2 ? "vercel-serverless" : "node-server",
+      runtime: IS_SERVERLESS3 ? "vercel-serverless" : "node-server",
       uptimeSeconds: Math.floor(process.uptime()),
       activeBotsInVault: bots.filter((b) => b.bot.status === "connected").length,
       totalBotsInVault: bots.length,
@@ -4696,10 +5299,11 @@ function createApp(hooks = {}) {
     });
     res.json({ ok: true });
   });
+  mountEmailAuthRoutes(app, createRateLimiter);
   app.post("/api/auth/session-heartbeat", requireAuth, async (req, res) => {
     try {
       const { displayName, isNewLogin } = req.body || {};
-      const sid = req.sessionId || `sess_${crypto5.createHash("sha256").update(`${req.user.uid}:${getClientIp(req)}`).digest("hex").slice(0, 20)}`;
+      const sid = req.sessionId || `sess_${crypto6.createHash("sha256").update(`${req.user.uid}:${getClientIp(req)}`).digest("hex").slice(0, 20)}`;
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       const existing = runtimeVault.getAllSessions().find((s) => s.id === sid);
       const session = {
@@ -4819,7 +5423,7 @@ function createApp(hooks = {}) {
           });
           return;
         }
-        const assetId = `ast_${Date.now()}_${crypto5.randomBytes(5).toString("hex")}`;
+        const assetId = `ast_${Date.now()}_${crypto6.randomBytes(5).toString("hex")}`;
         const saved = await saveMediaAssetToFirestore(
           {
             id: assetId,
@@ -4933,7 +5537,7 @@ function createApp(hooks = {}) {
       let fileBase64 = "";
       if (req.file.size <= 3.5 * 1024 * 1024) {
         try {
-          fileBase64 = fs5.readFileSync(req.file.path).toString("base64");
+          fileBase64 = fs6.readFileSync(req.file.path).toString("base64");
         } catch {
           fileBase64 = "";
         }
@@ -5352,50 +5956,13 @@ function createApp(hooks = {}) {
         return;
       }
       const isAdminCaller = await isCallerAdmin(req.user, req.headers.authorization);
-      if (!isAdminCaller) {
-        const sub = await checkOwnerSubscription(
-          req.user.uid,
-          req.user.email,
-          req.headers.authorization
-        );
-        const [fsBots, vaultBots] = await Promise.all([
-          fetchUserBotsFromFirestore(req.user.uid, req.headers.authorization),
-          Promise.resolve(runtimeVault.getBotsByOwner(req.user.uid))
-        ]);
-        const mergedBotsMap = /* @__PURE__ */ new Map();
-        for (const b of fsBots) mergedBotsMap.set(b.id, b);
-        for (const v of vaultBots) mergedBotsMap.set(v.bot.id, v.bot);
-        const isNewBot = !mergedBotsMap.has(botId);
-        if (isNewBot) {
-          const viberCount = Array.from(mergedBotsMap.values()).filter(
-            (b) => b.platform === "viber"
-          ).length;
-          const telegramCount = Array.from(mergedBotsMap.values()).filter(
-            (b) => b.platform === "telegram"
-          ).length;
-          if (platform === "viber" && viberCount >= sub.maxViberBots) {
-            res.status(403).json({
-              ok: false,
-              error: `\u101E\u1004\u1037\u103A Plan (${sub.planName}) \u1010\u103D\u1004\u103A Viber Bot \u1021\u1019\u103B\u102C\u1038\u1006\u102F\u1036\u1038 ${sub.maxViberBots} \u1001\u102F\u101E\u102C \u1011\u100A\u1037\u103A\u101E\u103D\u1004\u103A\u1038\u1001\u103D\u1004\u1037\u103A\u1015\u103C\u102F\u1011\u102C\u1038\u1015\u102B\u101E\u100A\u103A\u104B Plan \u1019\u103C\u103E\u1004\u1037\u103A\u1010\u1004\u103A\u101B\u1014\u103A Payments & Plans \u1005\u102C\u1019\u103B\u1000\u103A\u1014\u103E\u102C\u1019\u103E \u1004\u103D\u1031\u1015\u1031\u1038\u1001\u103B\u1031\u1010\u1031\u102C\u1004\u103A\u1038\u1006\u102D\u102F\u1014\u102D\u102F\u1004\u103A\u1015\u102B\u101E\u100A\u103A\u104B`
-            });
-            return;
-          }
-          if (platform === "telegram" && telegramCount >= sub.maxTelegramBots) {
-            res.status(403).json({
-              ok: false,
-              error: `\u101E\u1004\u1037\u103A Plan (${sub.planName}) \u1010\u103D\u1004\u103A Telegram Bot \u1021\u1019\u103B\u102C\u1038\u1006\u102F\u1036\u1038 ${sub.maxTelegramBots} \u1001\u102F\u101E\u102C \u1011\u100A\u1037\u103A\u101E\u103D\u1004\u103A\u1038\u1001\u103D\u1004\u1037\u103A\u1015\u103C\u102F\u1011\u102C\u1038\u1015\u102B\u101E\u100A\u103A\u104B Plan \u1019\u103C\u103E\u1004\u1037\u103A\u1010\u1004\u103A\u101B\u1014\u103A Payments & Plans \u1005\u102C\u1019\u103B\u1000\u103A\u1014\u103E\u102C\u1019\u103E \u1004\u103D\u1031\u1015\u1031\u1038\u1001\u103B\u1031\u1010\u1031\u102C\u1004\u103A\u1038\u1006\u102D\u102F\u1014\u102D\u102F\u1004\u103A\u1015\u102B\u101E\u100A\u103A\u104B`
-            });
-            return;
-          }
-          if (mergedBotsMap.size >= sub.maxBots) {
-            res.status(403).json({
-              ok: false,
-              error: `\u101E\u1004\u1037\u103A\u1021\u1000\u1031\u102C\u1004\u1037\u103A Plan \u1010\u103D\u1004\u103A Bot \u1005\u102F\u1005\u102F\u1015\u1031\u102B\u1004\u103A\u1038 \u1021\u1019\u103B\u102C\u1038\u1006\u102F\u1036\u1038 ${sub.maxBots} \u1001\u102F\u101E\u102C \u1011\u100A\u1037\u103A\u101E\u103D\u1004\u103A\u1038\u1001\u103D\u1004\u1037\u103A\u1015\u103C\u102F\u1011\u102C\u1038\u1015\u102B\u101E\u100A\u103A\u104B`
-            });
-            return;
-          }
-        }
-      }
+      const [fsBots, vaultBots] = await Promise.all([
+        fetchUserBotsFromFirestore(req.user.uid, req.headers.authorization),
+        Promise.resolve(runtimeVault.getBotsByOwner(req.user.uid))
+      ]);
+      const mergedBotsMap = /* @__PURE__ */ new Map();
+      for (const b of fsBots) mergedBotsMap.set(b.id, b);
+      for (const v of vaultBots) mergedBotsMap.set(v.bot.id, v.bot);
       let plainToken = token?.trim() || "";
       if (!plainToken && encryptedToken) {
         plainToken = decryptToken(encryptedToken);
@@ -5423,9 +5990,49 @@ function createApp(hooks = {}) {
         res.status(400).json({ ok: false, error: testResult.error });
         return;
       }
+      const existingSameBot = !mergedBotsMap.has(botId) && testResult.platformId ? Array.from(mergedBotsMap.values()).find(
+        (b) => b.platform === platform && Boolean(b.botPlatformId) && b.botPlatformId === testResult.platformId
+      ) : void 0;
+      const effectiveBotId = existingSameBot ? existingSameBot.id : botId;
+      const reusedExistingBot = Boolean(existingSameBot);
+      const isNewBot = !mergedBotsMap.has(effectiveBotId);
+      if (!isAdminCaller && isNewBot) {
+        const sub = await checkOwnerSubscription(
+          req.user.uid,
+          req.user.email,
+          req.headers.authorization
+        );
+        const viberCount = Array.from(mergedBotsMap.values()).filter(
+          (b) => b.platform === "viber"
+        ).length;
+        const telegramCount = Array.from(mergedBotsMap.values()).filter(
+          (b) => b.platform === "telegram"
+        ).length;
+        if (platform === "viber" && viberCount >= sub.maxViberBots) {
+          res.status(403).json({
+            ok: false,
+            error: `\u101E\u1004\u1037\u103A Plan (${sub.planName}) \u1010\u103D\u1004\u103A Viber Bot \u1021\u1019\u103B\u102C\u1038\u1006\u102F\u1036\u1038 ${sub.maxViberBots} \u1001\u102F\u101E\u102C \u1011\u100A\u1037\u103A\u101E\u103D\u1004\u103A\u1038\u1001\u103D\u1004\u1037\u103A\u1015\u103C\u102F\u1011\u102C\u1038\u1015\u102B\u101E\u100A\u103A\u104B Plan \u1019\u103C\u103E\u1004\u1037\u103A\u1010\u1004\u103A\u101B\u1014\u103A Payments & Plans \u1005\u102C\u1019\u103B\u1000\u103A\u1014\u103E\u102C\u1019\u103E \u1004\u103D\u1031\u1015\u1031\u1038\u1001\u103B\u1031\u1010\u1031\u102C\u1004\u103A\u1038\u1006\u102D\u102F\u1014\u102D\u102F\u1004\u103A\u1015\u102B\u101E\u100A\u103A\u104B`
+          });
+          return;
+        }
+        if (platform === "telegram" && telegramCount >= sub.maxTelegramBots) {
+          res.status(403).json({
+            ok: false,
+            error: `\u101E\u1004\u1037\u103A Plan (${sub.planName}) \u1010\u103D\u1004\u103A Telegram Bot \u1021\u1019\u103B\u102C\u1038\u1006\u102F\u1036\u1038 ${sub.maxTelegramBots} \u1001\u102F\u101E\u102C \u1011\u100A\u1037\u103A\u101E\u103D\u1004\u103A\u1038\u1001\u103D\u1004\u1037\u103A\u1015\u103C\u102F\u1011\u102C\u1038\u1015\u102B\u101E\u100A\u103A\u104B Plan \u1019\u103C\u103E\u1004\u1037\u103A\u1010\u1004\u103A\u101B\u1014\u103A Payments & Plans \u1005\u102C\u1019\u103B\u1000\u103A\u1014\u103E\u102C\u1019\u103E \u1004\u103D\u1031\u1015\u1031\u1038\u1001\u103B\u1031\u1010\u1031\u102C\u1004\u103A\u1038\u1006\u102D\u102F\u1014\u102D\u102F\u1004\u103A\u1015\u102B\u101E\u100A\u103A\u104B`
+          });
+          return;
+        }
+        if (mergedBotsMap.size >= sub.maxBots) {
+          res.status(403).json({
+            ok: false,
+            error: `\u101E\u1004\u1037\u103A\u1021\u1000\u1031\u102C\u1004\u1037\u103A Plan \u1010\u103D\u1004\u103A Bot \u1005\u102F\u1005\u102F\u1015\u1031\u102B\u1004\u103A\u1038 \u1021\u1019\u103B\u102C\u1038\u1006\u102F\u1036\u1038 ${sub.maxBots} \u1001\u102F\u101E\u102C \u1011\u100A\u1037\u103A\u101E\u103D\u1004\u103A\u1038\u1001\u103D\u1004\u1037\u103A\u1015\u103C\u102F\u1011\u102C\u1038\u1015\u102B\u101E\u100A\u103A\u104B`
+          });
+          return;
+        }
+      }
       const resolvedMode = platform === "viber" ? "webhook" : syncMode || "polling";
       const baseUrl = (webhookBaseUrl || resolvePublicBaseUrl(req)).replace(/\/+$/, "");
-      const targetWebhookUrl = `${baseUrl}/api/webhooks/${platform}/${botId}`;
+      const targetWebhookUrl = `${baseUrl}/api/webhooks/${platform}/${effectiveBotId}`;
       let webhookStatus = resolvedMode === "polling" ? "polling" : "unset";
       let webhookError = "";
       let activeWebhookUrl = testResult.webhookUrl || "";
@@ -5441,7 +6048,7 @@ function createApp(hooks = {}) {
             webhookStatus = "error";
             webhookError = reachability.reason || "Preview URL blocks external webhooks.";
           } else if (targetWebhookUrl.startsWith("https://")) {
-            const secretToken = deriveTelegramSecretToken(botId);
+            const secretToken = deriveTelegramSecretToken(effectiveBotId);
             const wh = await setTelegramWebhook(plainToken, targetWebhookUrl, secretToken);
             if (wh.ok) {
               webhookStatus = "active";
@@ -5480,9 +6087,9 @@ function createApp(hooks = {}) {
       const tokenMasked = maskToken(plainToken);
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       const botRecord = {
-        id: botId,
-        ownerUid: ownership.entry?.bot.ownerUid || req.user.uid,
-        name: name || testResult.displayName || `${platform} Bot`,
+        id: effectiveBotId,
+        ownerUid: ownership.entry?.bot.ownerUid || existingSameBot?.ownerUid || req.user.uid,
+        name: name || testResult.displayName || existingSameBot?.name || `${platform} Bot`,
         platform,
         status: "connected",
         encryptedToken: newEncrypted,
@@ -5501,6 +6108,8 @@ function createApp(hooks = {}) {
       runtimeVault.setBot(botRecord, plainToken);
       res.json({
         ok: true,
+        resolvedBotId: effectiveBotId,
+        reusedExistingBot,
         encryptedToken: newEncrypted,
         tokenMasked,
         botPlatformId: botRecord.botPlatformId,
@@ -5987,7 +6596,7 @@ function createApp(hooks = {}) {
             status: sendRes.ok ? "sent" : "failed",
             ...sendRes.error ? { error: maskSensitiveText(sendRes.error).slice(0, 280) } : {}
           });
-          const outMsgId = `msg_${Date.now()}_${crypto5.randomBytes(4).toString("hex")}`;
+          const outMsgId = `msg_${Date.now()}_${crypto6.randomBytes(4).toString("hex")}`;
           const outTimestamp = (/* @__PURE__ */ new Date()).toISOString();
           const outPayload = {
             ownerUid,
@@ -6006,7 +6615,7 @@ function createApp(hooks = {}) {
             errorMessage: sendRes.error || "",
             timestampIso: outTimestamp
           };
-          if (IS_SERVERLESS2 || !hasActiveWsClient(ownerUid)) {
+          if (IS_SERVERLESS3 || !hasActiveWsClient(ownerUid)) {
             const saved = await persistOutgoingMessageToFirestore({ ...outPayload, authHeader });
             if (!saved) {
               runtimeVault.queuePendingEvent({ type: "outgoing_message", payload: outPayload });
@@ -6043,7 +6652,7 @@ function createApp(hooks = {}) {
         const finalStatus = controller.cancelled ? "cancelled" : successCount === 0 && failedCount > 0 ? "failed" : "completed";
         const completedAt = (/* @__PURE__ */ new Date()).toISOString();
         runtimeVault.cleanupBroadcast(broadcastId);
-        if (IS_SERVERLESS2 || !hasActiveWsClient(ownerUid)) {
+        if (IS_SERVERLESS3 || !hasActiveWsClient(ownerUid)) {
           await updateBroadcastProgressInFirestore({
             broadcastId,
             successCount,
@@ -6069,7 +6678,7 @@ function createApp(hooks = {}) {
         }
         return { successCount, failedCount, finalStatus, deliveryReport: deliveryReport.slice(0, 100) };
       };
-      if (IS_SERVERLESS2) {
+      if (IS_SERVERLESS3) {
         const result = await runQueue();
         res.json({ ok: true, queued: uniqueRecipients.length, ...result });
       } else {
@@ -6661,7 +7270,7 @@ function createApp(hooks = {}) {
       res.status(403).json({ ok: false, error: "Invalid Telegram webhook secret token." });
       return;
     }
-    if (IS_SERVERLESS2) {
+    if (IS_SERVERLESS3) {
       try {
         await processTelegramUpdate(entry.bot, entry.plainToken, req.body || {});
       } catch (err) {
@@ -6822,7 +7431,7 @@ function createApp(hooks = {}) {
         console.error("Viber webhook processing error:", err);
       }
     };
-    if (IS_SERVERLESS2) {
+    if (IS_SERVERLESS3) {
       await handleViberBody();
       res.status(200).json({ status: 0, status_message: "ok" });
     } else {
@@ -6934,7 +7543,7 @@ function createApp(hooks = {}) {
     const state = signFacebookOAuthState({
       uid: req.user.uid,
       origin: baseUrl,
-      nonce: crypto5.randomBytes(12).toString("hex"),
+      nonce: crypto6.randomBytes(12).toString("hex"),
       exp: Date.now() + 10 * 6e4
     });
     const built = buildFacebookOAuthUrl({ redirectUri, state });
@@ -7348,7 +7957,7 @@ function createApp(hooks = {}) {
       try {
         const a = Buffer.from(expected, "utf8");
         const b = Buffer.from(token, "utf8");
-        if (a.length === b.length && crypto5.timingSafeEqual(a, b)) {
+        if (a.length === b.length && crypto6.timingSafeEqual(a, b)) {
           res.status(200).send(challenge);
           return;
         }
@@ -7457,7 +8066,7 @@ function createApp(hooks = {}) {
         }
       }
     };
-    if (IS_SERVERLESS2) {
+    if (IS_SERVERLESS3) {
       try {
         await handleFacebookPayload();
       } catch (err) {
@@ -7470,6 +8079,13 @@ function createApp(hooks = {}) {
         console.error("Facebook webhook background error:", err);
       });
     }
+  });
+  app.use("/api", (req, res) => {
+    res.status(404).json({
+      ok: false,
+      code: "API_ROUTE_NOT_FOUND",
+      error: `API endpoint not found: ${req.method} ${req.originalUrl}`
+    });
   });
   app.use(
     (err, _req, res, _next) => {

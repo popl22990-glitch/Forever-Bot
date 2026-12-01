@@ -8,8 +8,10 @@ import {
   Trash2,
   CheckCircle2,
   AlertCircle,
+  Globe,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { LanguageSwitcher, useLanguage } from '../context/LanguageContext';
 import { testConnection } from '../lib/firebase';
 import {
   getApiBaseUrl,
@@ -43,6 +45,7 @@ export const GeneralSettingsPage: React.FC = () => {
     clearErrorLog,
     checkApiReachability,
   } = useStore();
+  const { t, tf } = useLanguage();
 
   const [platformName, setPlatformName] = useState(settings.platformName);
   const [webhookBaseUrl, setWebhookBaseUrl] = useState(
@@ -100,7 +103,7 @@ export const GeneralSettingsPage: React.FC = () => {
       broadcastRequireConfirm: requireConfirm,
     });
     setSaving(false);
-    setNotice('Administrator settings persisted to Firestore.');
+    setNotice(t.generalSettings.savedNotice);
   };
 
   const handleSaveApiOverride = async () => {
@@ -112,14 +115,12 @@ export const GeneralSettingsPage: React.FC = () => {
       await runHealthCheck();
       setApiOverrideMsg({
         type: ok ? 'ok' : 'err',
-        text: ok
-          ? `Connected cleanly to Backend API (${saved || window.location.origin}).`
-          : `Saved URL (${saved || window.location.origin}), but /api/health could not be reached yet.`,
+        text: `${saved || window.location.origin} — ${ok ? t.common.connected : t.generalSettings.unavailable}`,
       });
     } catch (err) {
       setApiOverrideMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Invalid Backend API URL.',
+        text: err instanceof Error ? err.message : t.generalSettings.unavailable,
       });
     }
   };
@@ -132,9 +133,7 @@ export const GeneralSettingsPage: React.FC = () => {
     await runHealthCheck();
     setApiOverrideMsg({
       type: ok ? 'ok' : 'err',
-      text: ok
-        ? 'Restored default Backend API URL and verified connection.'
-        : 'Restored default Backend API URL (currently offline).',
+      text: `${getApiBaseUrl() || window.location.origin} — ${ok ? t.common.connected : t.common.offline}`,
     });
   };
 
@@ -162,6 +161,24 @@ export const GeneralSettingsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {/* Language Preferences Card */}
+      <div className="rounded-2xl border border-[#D4AF37]/30 bg-gradient-to-r from-[#1A0C10] via-[#140A0D] to-[#11080B] p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-[#991B1B] to-[#D4AF37] flex items-center justify-center text-white shrink-0">
+            <Globe className="w-5 h-5" />
+          </div>
+          <div className="space-y-0.5">
+            <h2 className="font-display text-base font-semibold text-[#FAF7F2]">
+              {t.generalSettings.languageSectionTitle}
+            </h2>
+            <p className="text-xs text-[#9C8B86] leading-relaxed">
+              {t.generalSettings.languageSectionDesc}
+            </p>
+          </div>
+        </div>
+        <LanguageSwitcher />
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Platform & Broadcast Config */}
         <form
@@ -170,10 +187,10 @@ export const GeneralSettingsPage: React.FC = () => {
         >
           <div className="border-b border-white/10 pb-3">
             <h2 className="font-display text-lg font-semibold text-[#FAF7F2]">
-              Platform & Broadcast Configuration
+              {t.generalSettings.platformSectionTitle}
             </h2>
             <p className="text-xs text-[#9C8B86]">
-              Configure global webhook base URLs, queue throttling, and administrator safeguards.
+              {t.generalSettings.platformSectionDesc}
             </p>
           </div>
 
@@ -186,7 +203,7 @@ export const GeneralSettingsPage: React.FC = () => {
 
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-[#C7B7B2]">
-              Platform Name
+              {t.generalSettings.platformNameLabel}
             </label>
             <input
               type="text"
@@ -198,7 +215,7 @@ export const GeneralSettingsPage: React.FC = () => {
 
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-[#C7B7B2]">
-              Default Webhook Base URL
+              {t.generalSettings.webhookBaseLabel}
             </label>
             <input
               type="url"
@@ -211,7 +228,7 @@ export const GeneralSettingsPage: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#C7B7B2]">
-                Broadcast Rate Limit (ms/message)
+                {t.generalSettings.rateLimitLabel}
               </label>
               <input
                 type="number"
@@ -226,10 +243,10 @@ export const GeneralSettingsPage: React.FC = () => {
             <label className="flex items-center justify-between rounded-xl border border-white/10 bg-[#0B0608] px-4 py-3 cursor-pointer">
               <div>
                 <p className="text-xs font-medium text-[#FAF7F2]">
-                  Broadcast Confirmation
+                  {t.generalSettings.confirmBroadcastLabel}
                 </p>
                 <p className="text-[11px] text-[#9C8B86]">
-                  Prevent accidental sends
+                  {t.generalSettings.confirmBroadcastSub}
                 </p>
               </div>
               <input
@@ -248,7 +265,7 @@ export const GeneralSettingsPage: React.FC = () => {
               className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/40 px-4 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer"
             >
               <Download className="w-4 h-4" />
-              Export Database Backup (JSON)
+              {t.generalSettings.exportBackupBtn}
             </button>
 
             <button
@@ -257,7 +274,7 @@ export const GeneralSettingsPage: React.FC = () => {
               className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-5 py-2 text-xs font-semibold text-white hover:brightness-110 cursor-pointer"
             >
               <Save className="w-4 h-4" />
-              {saving ? 'Saving...' : 'Save Configuration'}
+              {saving ? t.generalSettings.savingBtn : t.generalSettings.saveConfigBtn}
             </button>
           </div>
         </form>
@@ -266,7 +283,7 @@ export const GeneralSettingsPage: React.FC = () => {
         <div className="lg:col-span-5 rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-6 space-y-4">
           <div className="flex items-center justify-between border-b border-white/10 pb-3">
             <h2 className="font-display text-base font-semibold text-[#FAF7F2]">
-              System Health & Database
+              {t.generalSettings.healthTitle}
             </h2>
             <button
               type="button"
@@ -274,7 +291,7 @@ export const GeneralSettingsPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 text-xs text-[#FDE68A] hover:underline cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
-              Refresh
+              {t.common.refresh}
             </button>
           </div>
 
@@ -282,57 +299,64 @@ export const GeneralSettingsPage: React.FC = () => {
             <div className="flex items-center justify-between py-1.5 border-b border-white/5">
               <span className="text-[#B8A8A3] inline-flex items-center gap-2">
                 <Database className="w-4 h-4 text-[#D4AF37]" />
-                Cloud Firestore Persistence
+                {t.generalSettings.firestoreLabel}
               </span>
               <span className={dbOnline ? 'text-emerald-400 font-semibold' : 'text-red-400'}>
-                {dbOnline === null ? 'Checking...' : dbOnline ? 'Connected' : 'Offline'}
+                {dbOnline === null
+                  ? t.generalSettings.checking
+                  : dbOnline
+                  ? t.common.connected
+                  : t.common.offline}
               </span>
             </div>
 
             <div className="flex items-center justify-between py-1.5 border-b border-white/5">
               <span className="text-[#B8A8A3] inline-flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-[#D4AF37]" />
-                Token Vault Encryption
+                {t.generalSettings.vaultLabel}
               </span>
-              <span className="text-emerald-400 font-semibold">AES-256-GCM Server-Side</span>
+              <span className="text-emerald-400 font-semibold">{t.generalSettings.vaultValue}</span>
             </div>
 
             <div className="flex items-center justify-between py-1.5 border-b border-white/5">
-              <span className="text-[#B8A8A3]">Backend API Server</span>
+              <span className="text-[#B8A8A3]">{t.generalSettings.backendServerLabel}</span>
               <span className={health?.ok ? 'text-emerald-400 font-semibold' : 'text-red-400'}>
-                {health?.ok ? `Healthy (${health.uptimeSeconds}s uptime)` : 'Unavailable'}
+                {health?.ok
+                  ? tf(t.generalSettings.healthyUptime, { seconds: health.uptimeSeconds ?? 0 })
+                  : t.generalSettings.unavailable}
               </span>
             </div>
 
             <div className="flex items-center justify-between py-1.5 border-b border-white/5">
-              <span className="text-[#B8A8A3]">Active Bots in Server Vault</span>
+              <span className="text-[#B8A8A3]">{t.generalSettings.activeVaultBotsLabel}</span>
               <span className="font-mono text-[#FAF7F2] tabular-nums">
                 {health?.activeBotsInVault ?? 0} / {health?.totalBotsInVault ?? 0}
               </span>
             </div>
 
             <div className="flex items-center justify-between py-1.5 border-b border-white/5">
-              <span className="text-[#B8A8A3]">Connected Admin Sockets</span>
+              <span className="text-[#B8A8A3]">{t.generalSettings.adminSocketsLabel}</span>
               <span className="font-mono text-[#FAF7F2] tabular-nums">
                 {health?.wsClients ?? 0}
               </span>
             </div>
 
-            {/* Runtime Backend API Server URL Override (Helpful on Firebase Hosting & Phone PWA) */}
             <div className="pt-2 space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-medium text-[#FDE68A]">
-                  Backend API Server URL
+                  {t.generalSettings.apiUrlLabel}
                 </label>
                 {isFirebaseHostingOrigin() && (
-                  <span className="text-[10px] text-[#9C8B86]">Firebase Hosting Mode</span>
+                  <span className="text-[10px] text-[#9C8B86]">
+                    {t.generalSettings.firebaseHostingBadge}
+                  </span>
                 )}
               </div>
               <input
                 type="url"
                 value={apiOverrideInput}
                 onChange={(e) => setApiOverrideInput(e.target.value)}
-                placeholder="https://your-foreverbot-server.run.app (leave empty for same-origin)"
+                placeholder={t.generalSettings.apiUrlPlaceholder}
                 className="w-full rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs font-mono text-white placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
               />
               <div className="flex flex-wrap items-center gap-2">
@@ -341,14 +365,14 @@ export const GeneralSettingsPage: React.FC = () => {
                   onClick={handleSaveApiOverride}
                   className="rounded-lg border border-[#D4AF37]/40 bg-[#1B0D12] px-3 py-1.5 text-[11px] font-semibold text-[#FDE68A] hover:bg-white/5 cursor-pointer"
                 >
-                  Save &amp; Test API URL
+                  {t.generalSettings.saveTestApiBtn}
                 </button>
                 <button
                   type="button"
                   onClick={handleResetApiOverride}
                   className="rounded-lg border border-white/15 bg-[#0B0608] px-3 py-1.5 text-[11px] text-[#C7B7B2] hover:text-white cursor-pointer"
                 >
-                  Reset Default
+                  {t.generalSettings.resetApiBtn}
                 </button>
               </div>
               {apiOverrideMsg && (
@@ -369,12 +393,12 @@ export const GeneralSettingsPage: React.FC = () => {
       <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-6 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-            API, Webhook & System Error Logs ({errorLogs.length})
+            {tf(t.generalSettings.errorLogsTitle, { count: errorLogs.length })}
           </h3>
         </div>
 
         {errorLogs.length === 0 ? (
-          <p className="text-xs text-[#9C8B86]">No errors recorded.</p>
+          <p className="text-xs text-[#9C8B86]">{t.generalSettings.noErrors}</p>
         ) : (
           <div className="divide-y divide-white/5">
             {errorLogs.map((log) => (
@@ -397,7 +421,7 @@ export const GeneralSettingsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => clearErrorLog(log.id)}
-                  aria-label="Clear error log"
+                  aria-label={t.generalSettings.clearLogAria}
                   className="text-[#9C8B86] hover:text-red-400 shrink-0 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />

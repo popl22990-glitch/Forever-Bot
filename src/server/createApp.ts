@@ -53,6 +53,7 @@ import {
   verifyMetaWebhookSignature,
 } from './facebookApi.ts';
 import { executeFlow } from './flowEngine.ts';
+import { mountEmailAuthRoutes } from './emailAuthRoutes.ts';
 import {
   buildNotificationChannelStatus,
   dispatchOwnerNotifications,
@@ -1125,6 +1126,9 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
     res.json({ ok: true });
   });
 
+  // Email/Password Registration + Real Gmail OTP Verification Routes
+  mountEmailAuthRoutes(app, createRateLimiter);
+
   // Authenticated Session Heartbeat (tracks Active Sessions + notifies if revoked or in Maintenance)
   app.post('/api/auth/session-heartbeat', requireAuth, async (req: AuthRequest, res) => {
     try {
@@ -1922,53 +1926,13 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
 
       const isAdminCaller = await isCallerAdmin(req.user!, req.headers.authorization);
 
-      // Enforce per-platform & total bot quotas on new bot creation
-      if (!isAdminCaller) {
-        const sub = await checkOwnerSubscription(
-          req.user!.uid,
-          req.user!.email,
-          req.headers.authorization
-        );
-        const [fsBots, vaultBots] = await Promise.all([
-          fetchUserBotsFromFirestore(req.user!.uid, req.headers.authorization),
-          Promise.resolve(runtimeVault.getBotsByOwner(req.user!.uid)),
-        ]);
-        const mergedBotsMap = new Map<string, BotRecord>();
-        for (const b of fsBots) mergedBotsMap.set(b.id, b);
-        for (const v of vaultBots) mergedBotsMap.set(v.bot.id, v.bot);
-
-        const isNewBot = !mergedBotsMap.has(botId);
-        if (isNewBot) {
-          const viberCount = Array.from(mergedBotsMap.values()).filter(
-            (b) => b.platform === 'viber'
-          ).length;
-          const telegramCount = Array.from(mergedBotsMap.values()).filter(
-            (b) => b.platform === 'telegram'
-          ).length;
-
-          if (platform === 'viber' && viberCount >= sub.maxViberBots) {
-            res.status(403).json({
-              ok: false,
-              error: `သင့် Plan (${sub.planName}) တွင် Viber Bot အများဆုံး ${sub.maxViberBots} ခုသာ ထည့်သွင်းခွင့်ပြုထားပါသည်။ Plan မြှင့်တင်ရန် Payments & Plans စာမျက်နှာမှ ငွေပေးချေတောင်းဆိုနိုင်ပါသည်။`,
-            });
-            return;
-          }
-          if (platform === 'telegram' && telegramCount >= sub.maxTelegramBots) {
-            res.status(403).json({
-              ok: false,
-              error: `သင့် Plan (${sub.planName}) တွင် Telegram Bot အများဆုံး ${sub.maxTelegramBots} ခုသာ ထည့်သွင်းခွင့်ပြုထားပါသည်။ Plan မြှင့်တင်ရန် Payments & Plans စာမျက်နှာမှ ငွေပေးချေတောင်းဆိုနိုင်ပါသည်။`,
-            });
-            return;
-          }
-          if (mergedBotsMap.size >= sub.maxBots) {
-            res.status(403).json({
-              ok: false,
-              error: `သင့်အကောင့် Plan တွင် Bot စုစုပေါင်း အများဆုံး ${sub.maxBots} ခုသာ ထည့်သွင်းခွင့်ပြုထားပါသည်။`,
-            });
-            return;
-          }
-        }
-      }
+      const [fsBots, vaultBots] = await Promise.all([
+        fetchUserBotsFromFirestore(req.user!.uid, req.headers.authorization),
+        Promise.resolve(runtimeVault.getBotsByOwner(req.user!.uid)),
+      ]);
+      const mergedBotsMap = new Map<string, BotRecord>();
+      for (const b of fsBots) mergedBotsMap.set(b.id, b);
+      for (const v of vaultBots) mergedBotsMap.set(v.bot.id, v.bot);
 
       let plainToken = token?.trim() || '';
       if (!plainToken && encryptedToken) {
@@ -2003,11 +1967,61 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         return;
       }
 
+      const existingSameBot = !mergedBotsMap.has(botId) && testResult.platformId
+        ? Array.from(mergedBotsMap.values()).find(
+            (b) =>
+              b.platform === platform &&
+              Boolean(b.botPlatformId) &&
+              b.botPlatformId === testResult.platformId
+          )
+        : undefined;
+
+      const effectiveBotId = existingSameBot ? existingSameBot.id : botId;
+      const reusedExistingBot = Boolean(existingSameBot);
+      const isNewBot = !mergedBotsMap.has(effectiveBotId);
+
+      // Enforce per-platform & total bot quotas only on genuinely new bot creation
+      if (!isAdminCaller && isNewBot) {
+        const sub = await checkOwnerSubscription(
+          req.user!.uid,
+          req.user!.email,
+          req.headers.authorization
+        );
+        const viberCount = Array.from(mergedBotsMap.values()).filter(
+          (b) => b.platform === 'viber'
+        ).length;
+        const telegramCount = Array.from(mergedBotsMap.values()).filter(
+          (b) => b.platform === 'telegram'
+        ).length;
+
+        if (platform === 'viber' && viberCount >= sub.maxViberBots) {
+          res.status(403).json({
+            ok: false,
+            error: `သင့် Plan (${sub.planName}) တွင် Viber Bot အများဆုံး ${sub.maxViberBots} ခုသာ ထည့်သွင်းခွင့်ပြုထားပါသည်။ Plan မြှင့်တင်ရန် Payments & Plans စာမျက်နှာမှ ငွေပေးချေတောင်းဆိုနိုင်ပါသည်။`,
+          });
+          return;
+        }
+        if (platform === 'telegram' && telegramCount >= sub.maxTelegramBots) {
+          res.status(403).json({
+            ok: false,
+            error: `သင့် Plan (${sub.planName}) တွင် Telegram Bot အများဆုံး ${sub.maxTelegramBots} ခုသာ ထည့်သွင်းခွင့်ပြုထားပါသည်။ Plan မြှင့်တင်ရန် Payments & Plans စာမျက်နှာမှ ငွေပေးချေတောင်းဆိုနိုင်ပါသည်။`,
+          });
+          return;
+        }
+        if (mergedBotsMap.size >= sub.maxBots) {
+          res.status(403).json({
+            ok: false,
+            error: `သင့်အကောင့် Plan တွင် Bot စုစုပေါင်း အများဆုံး ${sub.maxBots} ခုသာ ထည့်သွင်းခွင့်ပြုထားပါသည်။`,
+          });
+          return;
+        }
+      }
+
       const resolvedMode: 'webhook' | 'polling' =
         platform === 'viber' ? 'webhook' : syncMode || 'polling';
 
       const baseUrl = (webhookBaseUrl || resolvePublicBaseUrl(req)).replace(/\/+$/, '');
-      const targetWebhookUrl = `${baseUrl}/api/webhooks/${platform}/${botId}`;
+      const targetWebhookUrl = `${baseUrl}/api/webhooks/${platform}/${effectiveBotId}`;
       let webhookStatus: BotRecord['webhookStatus'] =
         resolvedMode === 'polling' ? 'polling' : 'unset';
       let webhookError = '';
@@ -2025,7 +2039,7 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
             webhookStatus = 'error';
             webhookError = reachability.reason || 'Preview URL blocks external webhooks.';
           } else if (targetWebhookUrl.startsWith('https://')) {
-            const secretToken = deriveTelegramSecretToken(botId);
+            const secretToken = deriveTelegramSecretToken(effectiveBotId);
             const wh = await setTelegramWebhook(plainToken, targetWebhookUrl, secretToken);
             if (wh.ok) {
               webhookStatus = 'active';
@@ -2066,9 +2080,9 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
       const nowIso = new Date().toISOString();
 
       const botRecord: BotRecord = {
-        id: botId,
-        ownerUid: ownership.entry?.bot.ownerUid || req.user!.uid,
-        name: name || testResult.displayName || `${platform} Bot`,
+        id: effectiveBotId,
+        ownerUid: ownership.entry?.bot.ownerUid || existingSameBot?.ownerUid || req.user!.uid,
+        name: name || testResult.displayName || existingSameBot?.name || `${platform} Bot`,
         platform,
         status: 'connected',
         encryptedToken: newEncrypted,
@@ -2089,6 +2103,8 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
 
       res.json({
         ok: true,
+        resolvedBotId: effectiveBotId,
+        reusedExistingBot,
         encryptedToken: newEncrypted,
         tokenMasked,
         botPlatformId: botRecord.botPlatformId,
@@ -4491,6 +4507,15 @@ export function createApp(hooks: AppRuntimeHooks = {}) {
         console.error('Facebook webhook background error:', err);
       });
     }
+  });
+
+  // Ensure unknown /api/* paths always return JSON 404 instead of falling through to SPA index.html
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      ok: false,
+      code: 'API_ROUTE_NOT_FOUND',
+      error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+    });
   });
 
   // Express JSON error middleware so unhandled route or body-parser errors always return JSON

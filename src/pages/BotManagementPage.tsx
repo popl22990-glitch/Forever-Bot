@@ -17,6 +17,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useLanguage } from '../context/LanguageContext';
 import { authFetch, getApiBaseUrl, parseApiJson } from '../lib/apiClient';
 import type { BotPermissions, BotRecord, Platform, SyncMode } from '../types';
 
@@ -28,6 +29,7 @@ const DEFAULT_PERMISSIONS: BotPermissions = {
 };
 
 export const BotManagementPage: React.FC = () => {
+  const { t, tf, locale } = useLanguage();
   const {
     workspaceUid,
     bots,
@@ -116,19 +118,22 @@ export const BotManagementPage: React.FC = () => {
         }
         setStatusMsg({
           type: 'ok',
-          text: `Facebook Account connected (${data.fbUserName || 'Authorized'}). Found ${data.pageCount ?? 0} manageable Page(s). Select the Page(s) below to connect.`,
+          text: tf(t.bots.fbConnectedToast, {
+            name: data.fbUserName || t.bots.authorizedBadge,
+            count: data.pageCount ?? 0,
+          }),
         });
       } else {
         setStatusMsg({
           type: 'err',
-          text: data.error || 'Facebook authorization was cancelled or denied.',
+          text: data.error || t.common.error,
         });
       }
     };
 
     window.addEventListener('message', handleOAuthMessage);
     return () => window.removeEventListener('message', handleOAuthMessage);
-  }, [syncFacebookPages, refreshFacebookStatus]);
+  }, [syncFacebookPages, refreshFacebookStatus, t, tf]);
 
   const handleCopyText = (key: string, value: string) => {
     if (!value) return;
@@ -151,7 +156,7 @@ export const BotManagementPage: React.FC = () => {
         setFbBusy(false);
         setStatusMsg({
           type: 'err',
-          text: 'Popup window was blocked by browser. Please allow popups for this site and try again.',
+          text: t.bots.fbOAuthPopupBlocked,
         });
         return;
       }
@@ -167,7 +172,7 @@ export const BotManagementPage: React.FC = () => {
       setFbBusy(false);
       setStatusMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to start Facebook login.',
+        text: err instanceof Error ? err.message : t.common.error,
       });
     }
   };
@@ -179,12 +184,12 @@ export const BotManagementPage: React.FC = () => {
       const st = await syncFacebookPages();
       setStatusMsg({
         type: 'ok',
-        text: `Synced Facebook Pages & permissions (${st?.pages.length ?? 0} Page(s) returned by Meta Graph API).`,
+        text: tf(t.bots.fbSyncedToast, { count: st?.pages.length ?? 0 }),
       });
     } catch (err) {
       setStatusMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to sync Facebook Pages.',
+        text: err instanceof Error ? err.message : t.common.error,
       });
     } finally {
       setFbBusy(false);
@@ -195,7 +200,7 @@ export const BotManagementPage: React.FC = () => {
     if (atFacebookLimit) {
       setStatusMsg({
         type: 'err',
-        text: `သင့် Plan (${subscriptionStatus.planName}) တွင် Facebook Page အများဆုံး ${maxFacebookPages} ခုသာ ချိတ်ဆက်ခွင့်ရှိပါသည်။ Payments & Plans မှ Plan မြှင့်တင်နိုင်ပါသည်။`,
+        text: tf(t.bots.quotaReachedErr, { max: maxFacebookPages }),
       });
       return;
     }
@@ -206,13 +211,16 @@ export const BotManagementPage: React.FC = () => {
       setStatusMsg({
         type: result.webhookSubscribed ? 'ok' : 'err',
         text: result.webhookSubscribed
-          ? `Facebook Page "${pageName}" connected and subscribed to real-time Messenger webhooks (Manual Inbox mode).`
-          : `Facebook Page "${pageName}" linked, but webhook subscription needs attention: ${result.warning || 'Verify public HTTPS Webhook URL in Meta App Dashboard.'}`,
+          ? tf(t.bots.fbPageConnectedOk, { name: pageName })
+          : tf(t.bots.fbPageWebhookWarn, {
+              name: pageName,
+              warning: result.warning || '',
+            }),
       });
     } catch (err) {
       setStatusMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to connect Facebook Page.',
+        text: err instanceof Error ? err.message : t.common.error,
       });
     } finally {
       setFbPageBusyId(null);
@@ -226,12 +234,12 @@ export const BotManagementPage: React.FC = () => {
       await disconnectFacebookAccount();
       setStatusMsg({
         type: 'ok',
-        text: 'Facebook OAuth account link removed. Existing connected Pages can be disconnected or re-authorized anytime.',
+        text: t.bots.fbAccountRemoved,
       });
     } catch (err) {
       setStatusMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to disconnect Facebook account.',
+        text: err instanceof Error ? err.message : t.common.error,
       });
     } finally {
       setFbBusy(false);
@@ -304,7 +312,7 @@ export const BotManagementPage: React.FC = () => {
       const platMax = platform === 'viber' ? maxViberBots : maxTelegramBots;
       setStatusMsg({
         type: 'err',
-        text: `သင့် Plan တွင် ${platform === 'viber' ? 'Viber' : 'Telegram'} Bot အများဆုံး ${platMax} ခုသာ ထည့်ခွင့်ရှိပါသည်။ Payments & Plans မှ Plan မြှင့်တင်နိုင်ပါသည်။`,
+        text: tf(t.bots.quotaReachedErr, { max: platMax }),
       });
       return;
     }
@@ -356,6 +364,8 @@ export const BotManagementPage: React.FC = () => {
       });
       const json = await parseApiJson<{
         ok: boolean;
+        resolvedBotId?: string;
+        reusedExistingBot?: boolean;
         encryptedToken?: string;
         tokenMasked?: string;
         botPlatformId?: string;
@@ -373,8 +383,11 @@ export const BotManagementPage: React.FC = () => {
         throw new Error(json.error || 'Bot API rejected the credentials.');
       }
 
+      const finalBotId = json.resolvedBotId || botId;
+      const isNewRecord = !editingBot && !json.reusedExistingBot;
+
       const botRecord: BotRecord = {
-        id: botId,
+        id: finalBotId,
         ownerUid: workspaceUid,
         name: name.trim() || json.displayName || `${platform} Bot`,
         platform,
@@ -391,21 +404,21 @@ export const BotManagementPage: React.FC = () => {
         permissions,
       };
 
-      await upsertBot(botRecord, !editingBot);
+      await upsertBot(botRecord, isNewRecord);
       setModalOpen(false);
       if (json.lastError) {
         setStatusMsg({
           type: 'err',
-          text: `${botRecord.name} token verified, but incoming webhook notice: ${json.lastError}`,
+          text: `${botRecord.name}: ${json.lastError}`,
         });
       } else {
         setStatusMsg({
           type: 'ok',
-          text: `"${botRecord.name}" connected (${botRecord.syncMode === 'polling' ? 'Telegram Live Polling Active' : 'Webhook Configured'}).`,
+          text: `${botRecord.name} — ${t.bots.verifySuccessMsg}`,
         });
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to connect bot';
+      const msg = err instanceof Error ? err.message : t.common.error;
       setStatusMsg({ type: 'err', text: msg });
       await logError(
         platform === 'viber' ? 'viber_api' : platform === 'facebook' ? 'facebook_api' : 'telegram_api',
@@ -425,12 +438,15 @@ export const BotManagementPage: React.FC = () => {
       const res = await syncMessagesNow();
       setStatusMsg({
         type: 'ok',
-        text: `Message sync checked: ${res.processedCount} new updates, ${res.pendingCount} delivered to Inbox.`,
+        text: tf(t.bots.syncCheckedMsg, {
+          processed: res.processedCount,
+          pending: res.pendingCount,
+        }),
       });
     } catch (err) {
       setStatusMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Manual message sync failed',
+        text: err instanceof Error ? err.message : t.common.error,
       });
     } finally {
       setSyncingNow(false);
@@ -581,13 +597,21 @@ export const BotManagementPage: React.FC = () => {
       <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-lg font-semibold text-[#FAF7F2] tabular-nums">
-            Multi-Channel Fleet ({bots.length} / {subscriptionStatus.isAdmin ? 'Unlimited' : maxBots} Slots Used)
+            {tf(t.bots.slotsUsedTitle, {
+              used: bots.length,
+              max: subscriptionStatus.isAdmin ? t.common.unlimited : maxBots,
+            })}
           </h2>
           <p className="text-xs text-[#9C8B86] mt-1 tabular-nums">
-            Viber: {viberCount}/{subscriptionStatus.isAdmin ? '∞' : maxViberBots} · Telegram:{' '}
-            {telegramCount}/{subscriptionStatus.isAdmin ? '∞' : maxTelegramBots} · Facebook Pages:{' '}
-            {facebookCount}/{subscriptionStatus.isAdmin ? '∞' : maxFacebookPages} · Plan:{' '}
-            {subscriptionStatus.planName}
+            {tf(t.bots.quotaLine, {
+              v: viberCount,
+              vmax: subscriptionStatus.isAdmin ? '∞' : maxViberBots,
+              t: telegramCount,
+              tmax: subscriptionStatus.isAdmin ? '∞' : maxTelegramBots,
+              fb: facebookCount,
+              fbmax: subscriptionStatus.isAdmin ? '∞' : maxFacebookPages,
+              plan: subscriptionStatus.planName,
+            })}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -598,7 +622,7 @@ export const BotManagementPage: React.FC = () => {
             className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#0B0608] px-3.5 py-2 text-xs font-medium text-[#FAF7F2] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncingNow ? 'animate-spin' : ''}`} />
-            Sync Customer Messages
+            {syncingNow ? t.bots.syncingBtn : t.bots.syncNowBtn}
           </button>
           <button
             type="button"
@@ -607,7 +631,7 @@ export const BotManagementPage: React.FC = () => {
             className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/40 bg-[#1D0D13] px-3.5 py-2 text-xs font-semibold text-[#FDE68A] hover:bg-[#7F1D1D]/40 transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            Add Viber Bot
+            {t.bots.addViberBtn}
           </button>
           <button
             type="button"
@@ -616,7 +640,7 @@ export const BotManagementPage: React.FC = () => {
             className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-3.5 py-2 text-xs font-semibold text-white hover:brightness-110 transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            Add Telegram Bot
+            {t.bots.addTelegramBtn}
           </button>
         </div>
       </div>
@@ -626,8 +650,7 @@ export const BotManagementPage: React.FC = () => {
           <div className="flex items-start gap-2.5 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
             <span className="leading-relaxed">
-              {apiStatusError ||
-                'Backend API server is unreachable. Bot verification, incoming webhooks, and replies require an active backend URL (configure in General Settings → Backend API Server URL).'}
+              {apiStatusError || t.common.error}
             </span>
           </div>
           <button
@@ -635,7 +658,7 @@ export const BotManagementPage: React.FC = () => {
             onClick={() => void checkApiReachability()}
             className="shrink-0 rounded-lg border border-rose-400/40 px-3 py-1.5 text-xs font-semibold text-rose-100 hover:bg-rose-900/40 cursor-pointer"
           >
-            Retry Connection
+            {t.common.retry}
           </button>
         </div>
       )}
@@ -666,10 +689,10 @@ export const BotManagementPage: React.FC = () => {
             </div>
             <div>
               <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-                Facebook Pages Integration (Official Meta Graph API)
+                {t.bots.fbSectionTitle}
               </h3>
               <p className="text-xs text-[#9C8B86]">
-                Authorize your Facebook account via Meta Login, sync authorized Pages, and receive real-time Messenger chats in FOREVER BOT.
+                {t.bots.fbSectionSubtitle}
               </p>
             </div>
           </div>
@@ -684,7 +707,7 @@ export const BotManagementPage: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B0608] px-3 py-2 text-xs font-medium text-[#FAF7F2] hover:border-[#D4AF37]/50 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${fbBusy ? 'animate-spin' : ''}`} />
-                  Sync Pages &amp; Permissions
+                  {t.bots.syncPagesBtn}
                 </button>
                 <button
                   type="button"
@@ -693,7 +716,7 @@ export const BotManagementPage: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-950/25 px-3 py-2 text-xs font-medium text-red-200 hover:bg-red-950/45 cursor-pointer disabled:opacity-50"
                 >
                   <Unlink className="w-3.5 h-3.5" />
-                  Disconnect Account
+                  {t.bots.disconnectAccountBtn}
                 </button>
               </>
             )}
@@ -706,10 +729,10 @@ export const BotManagementPage: React.FC = () => {
             >
               <Facebook className="w-4 h-4" />
               {fbBusy
-                ? 'Connecting Meta...'
+                ? t.bots.connectingFbBtn
                 : facebookStatus?.accountConnected
-                ? 'Re-Authorize with Facebook'
-                : 'Connect with Facebook'}
+                ? t.bots.reauthorizeFbBtn
+                : t.bots.connectFacebookBtn}
             </button>
           </div>
         </div>
@@ -720,20 +743,21 @@ export const BotManagementPage: React.FC = () => {
             <div className="flex items-start gap-2.5 text-amber-200 font-semibold">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
               <div>
-                <p>Meta App Credentials Required on Server</p>
+                <p>{t.bots.metaCredsRequiredTitle}</p>
                 <p className="font-normal text-amber-200/80 mt-0.5">
-                  Missing environment variable(s):{' '}
+                  {t.bots.missingEnvPrefix}{' '}
                   <span className="font-mono text-[#FDE68A]">
                     {facebookStatus.missingEnvVars.join(', ')}
                   </span>
-                  . Configure these in your server environment to enable official Facebook Login &amp; Messenger Webhooks. No demo Pages are displayed.
+                  {' — '}
+                  {t.bots.fbNotConfiguredBanner}
                 </p>
               </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
               <div className="rounded-lg border border-white/10 bg-[#0B0608] p-3 space-y-1">
-                <p className="text-[11px] text-[#9C8B86]">Valid OAuth Redirect URI (Meta Login Settings)</p>
+                <p className="text-[11px] text-[#9C8B86]">{t.bots.oauthRedirectLabel}</p>
                 <div className="flex items-center gap-2">
                   <code className="text-[11px] font-mono text-[#FAF7F2] truncate flex-1">
                     {facebookStatus.oauthRedirectUri}
@@ -749,7 +773,7 @@ export const BotManagementPage: React.FC = () => {
               </div>
 
               <div className="rounded-lg border border-white/10 bg-[#0B0608] p-3 space-y-1">
-                <p className="text-[11px] text-[#9C8B86]">Messenger Webhook Callback URL</p>
+                <p className="text-[11px] text-[#9C8B86]">{t.bots.webhookCallbackLabel}</p>
                 <div className="flex items-center gap-2">
                   <code className="text-[11px] font-mono text-[#FAF7F2] truncate flex-1">
                     {facebookStatus.webhookUrl}
@@ -768,13 +792,15 @@ export const BotManagementPage: React.FC = () => {
         ) : facebookStatus && !facebookStatus.accountConnected ? (
           <div className="rounded-xl border border-dashed border-white/15 bg-[#0B0608]/70 p-6 text-center space-y-3">
             <p className="text-sm font-medium text-[#FAF7F2]">
-              Facebook Account Not Connected
+              {t.bots.fbNotConnectedStatus}
             </p>
             <p className="text-xs text-[#9C8B86] max-w-lg mx-auto leading-relaxed">
-              Click <strong>Connect with Facebook</strong> above to sign in with Meta and grant permissions ({facebookStatus.requiredScopes.join(', ')}). All authorized Pages you manage will load automatically here — never fake or sample data.
+              {tf(t.bots.grantPermissionsHint, {
+                scopes: facebookStatus.requiredScopes.join(', '),
+              })}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-4 text-[11px] text-[#9C8B86] pt-1">
-              <span>Webhook URL: <code className="font-mono text-[#C7B7B2]">{facebookStatus.webhookUrl}</code></span>
+              <span>{t.bots.webhookCallbackLabel}: <code className="font-mono text-[#C7B7B2]">{facebookStatus.webhookUrl}</code></span>
               <span>Verify Token: <code className="font-mono text-[#FDE68A]">{facebookStatus.verifyToken}</code></span>
             </div>
           </div>
@@ -801,20 +827,20 @@ export const BotManagementPage: React.FC = () => {
                       {facebookStatus.account.name}
                     </p>
                     <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400 font-medium">
-                      <ShieldCheck className="w-3.5 h-3.5" /> Authorized
+                      <ShieldCheck className="w-3.5 h-3.5" /> {t.bots.authorizedBadge}
                     </span>
                   </div>
                   <p className="text-[11px] text-[#9C8B86] mt-0.5 truncate">
-                    Scopes: {facebookStatus.account.grantedScopes.join(', ') || 'None reported'}
+                    {t.bots.scopesPrefix} {facebookStatus.account.grantedScopes.join(', ') || t.common.none}
                     {facebookStatus.account.lastSyncedAt &&
-                      ` · Last Sync: ${new Date(facebookStatus.account.lastSyncedAt).toLocaleString()}`}
+                      ` · ${t.bots.lastSyncPrefix} ${new Date(facebookStatus.account.lastSyncedAt).toLocaleString(locale)}`}
                   </p>
                 </div>
               </div>
 
               <div className="text-[11px] text-[#9C8B86] space-y-0.5 text-right">
-                <p>Webhook Callback: <span className="font-mono text-[#C7B7B2]">{facebookStatus.webhookUrl}</span></p>
-                <p>Graph API: <span className="font-mono text-[#FDE68A]">{facebookStatus.graphVersion}</span></p>
+                <p>{t.bots.webhookCallbackLabel}: <span className="font-mono text-[#C7B7B2]">{facebookStatus.webhookUrl}</span></p>
+                <p>{t.bots.graphApiLabel} <span className="font-mono text-[#FDE68A]">{facebookStatus.graphVersion}</span></p>
               </div>
             </div>
 
@@ -822,9 +848,9 @@ export const BotManagementPage: React.FC = () => {
               <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-2.5 text-xs text-amber-200 flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
                 <span>
-                  Missing Meta permission(s):{' '}
-                  <strong className="font-mono">{facebookStatus.account.missingScopes.join(', ')}</strong>.
-                  Click <strong>Re-Authorize with Facebook</strong> to grant all messaging permissions.
+                  {tf(t.bots.missingMetaPerms, {
+                    scopes: facebookStatus.account.missingScopes.join(', '),
+                  })}
                 </span>
               </div>
             )}
@@ -832,7 +858,7 @@ export const BotManagementPage: React.FC = () => {
             {/* Authorized Facebook Pages Grid */}
             {facebookStatus.pages.length === 0 ? (
               <div className="rounded-xl border border-dashed border-white/15 bg-[#0B0608]/50 p-6 text-center text-xs text-[#9C8B86]">
-                No manageable Facebook Pages were returned by Meta for this account. Make sure you are an admin or messaging manager on the Page and selected it in the Meta Login dialog.
+                {t.bots.noManageablePages}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -859,7 +885,7 @@ export const BotManagementPage: React.FC = () => {
                         <div className="min-w-0">
                           <p className="text-sm font-medium text-[#FAF7F2] truncate">{page.name}</p>
                           <p className="text-[11px] text-[#9C8B86] truncate">
-                            {page.category || 'Facebook Page'} · ID {page.pageId}
+                            {page.category || t.common.facebook} · ID {page.pageId}
                           </p>
                           <div className="flex items-center gap-2 mt-1 text-[11px]">
                             <span
@@ -873,12 +899,12 @@ export const BotManagementPage: React.FC = () => {
                             >
                               {page.isConnected
                                 ? page.botStatus === 'connected'
-                                  ? 'Connected'
-                                  : `Connected (${page.botStatus})`
-                                : 'Not Connected'}
+                                  ? t.common.connected
+                                  : `${t.common.connected} (${page.botStatus})`
+                                : t.bots.pageDisconnectedBadge}
                             </span>
                             {!page.hasMessagingPermission && (
-                              <span className="text-amber-300">· Needs messaging permission</span>
+                              <span className="text-amber-300">· {t.bots.needsMsgPerm}</span>
                             )}
                           </div>
                         </div>
@@ -894,11 +920,11 @@ export const BotManagementPage: React.FC = () => {
                                 setFbPageBusyId(page.pageId);
                                 try {
                                   await disconnectFacebookPage(page.botId!);
-                                  setStatusMsg({ type: 'ok', text: `Disconnected Page "${page.name}".` });
+                                  setStatusMsg({ type: 'ok', text: `${t.bots.disconnectPageBtn}: ${page.name}` });
                                 } catch (err) {
                                   setStatusMsg({
                                     type: 'err',
-                                    text: err instanceof Error ? err.message : 'Disconnect failed',
+                                    text: err instanceof Error ? err.message : t.common.error,
                                   });
                                 } finally {
                                   setFbPageBusyId(null);
@@ -906,7 +932,7 @@ export const BotManagementPage: React.FC = () => {
                               }}
                               className="rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-[#FAF7F2] hover:bg-white/5 cursor-pointer disabled:opacity-50"
                             >
-                              {busyThis ? 'Updating...' : 'Disconnect'}
+                              {busyThis ? t.bots.updatingBtn : t.bots.disconnectBtn}
                             </button>
                           ) : (
                             <button
@@ -919,13 +945,13 @@ export const BotManagementPage: React.FC = () => {
                                   setStatusMsg({
                                     type: r.webhookSubscribed ? 'ok' : 'err',
                                     text: r.webhookSubscribed
-                                      ? `Reconnected Page "${page.name}".`
-                                      : `Reconnected Page "${page.name}" (${r.warning || ''})`,
+                                      ? tf(t.bots.fbPageConnectedOk, { name: page.name })
+                                      : tf(t.bots.fbPageWebhookWarn, { name: page.name, warning: r.warning || '' }),
                                   });
                                 } catch (err) {
                                   setStatusMsg({
                                     type: 'err',
-                                    text: err instanceof Error ? err.message : 'Reconnect failed',
+                                    text: err instanceof Error ? err.message : t.common.error,
                                   });
                                 } finally {
                                   setFbPageBusyId(null);
@@ -933,7 +959,7 @@ export const BotManagementPage: React.FC = () => {
                               }}
                               className="rounded-lg bg-[#1877F2] px-3 py-1.5 text-xs font-semibold text-white hover:brightness-110 cursor-pointer disabled:opacity-50"
                             >
-                              {busyThis ? 'Connecting...' : 'Reconnect'}
+                              {busyThis ? t.bots.connectingFbBtn : t.bots.reconnectBtn}
                             </button>
                           )
                         ) : (
@@ -944,7 +970,7 @@ export const BotManagementPage: React.FC = () => {
                             className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-3 py-1.5 text-xs font-semibold text-white hover:brightness-110 cursor-pointer disabled:opacity-40"
                           >
                             <ExternalLink className="w-3 h-3" />
-                            {busyThis ? 'Connecting...' : 'Connect Page'}
+                            {busyThis ? t.bots.connectingFbBtn : t.bots.connectPageBtn}
                           </button>
                         )}
                       </div>
@@ -956,7 +982,7 @@ export const BotManagementPage: React.FC = () => {
           </div>
         ) : (
           <div className="py-4 text-xs text-[#9C8B86]">
-            Checking Meta Graph API configuration...
+            {t.common.loading}
           </div>
         )}
       </div>
@@ -966,10 +992,10 @@ export const BotManagementPage: React.FC = () => {
         <div className="rounded-2xl border border-dashed border-[#D4AF37]/30 bg-[#140A0D] p-12 text-center space-y-3">
           <Bot className="w-10 h-10 text-[#D4AF37]/50 mx-auto" />
           <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-            No Channels Configured Yet
+            {t.bots.noBotsTitle}
           </h3>
           <p className="text-xs text-[#9C8B86] max-w-lg mx-auto">
-            Connect Viber Bots ({subscriptionStatus.isAdmin ? 'Unlimited' : maxViberBots} max), Telegram Bots ({subscriptionStatus.isAdmin ? 'Unlimited' : maxTelegramBots} max), or authorize Facebook Pages ({subscriptionStatus.isAdmin ? 'Unlimited' : maxFacebookPages} max) above.
+            {t.bots.noBotsDesc}
           </p>
         </div>
       ) : (
@@ -997,11 +1023,11 @@ export const BotManagementPage: React.FC = () => {
                       </h3>
                       <p className="text-xs text-[#9C8B86] mt-0.5 truncate">
                         {bot.platform === 'viber'
-                          ? 'Viber Bot API'
+                          ? t.common.viber
                           : isFb
-                          ? `Facebook Page · ${bot.pageCategory || 'Messenger'}`
-                          : 'Telegram Bot API'}{' '}
-                        · {isFb ? `ID ${bot.botPlatformId || '—'}` : bot.botUsername || 'Unverified'}
+                          ? `${t.common.facebook} · ${bot.pageCategory || 'Messenger'}`
+                          : t.common.telegram}{' '}
+                        · {isFb ? `ID ${bot.botPlatformId || '—'}` : bot.botUsername || '—'}
                       </p>
                     </div>
                   </div>
@@ -1016,14 +1042,14 @@ export const BotManagementPage: React.FC = () => {
                       }`}
                     >
                       {bot.status === 'connected'
-                        ? 'Connected'
-                        : bot.status === 'awaiting_config'
-                        ? 'Awaiting Configuration'
+                        ? t.common.connected
+                        : bot.status === 'disconnected'
+                        ? t.common.disconnected
                         : bot.status}
                     </span>
                     {bot.healthStatus && (
                       <span className="block text-[10px] text-[#9C8B86] capitalize">
-                        Health: {bot.healthStatus.replace(/_/g, ' ')}
+                        {bot.healthStatus.replace(/_/g, ' ')}
                       </span>
                     )}
                   </div>
@@ -1031,45 +1057,45 @@ export const BotManagementPage: React.FC = () => {
 
                 <div className="grid grid-cols-2 gap-3 text-xs border-t border-b border-white/10 py-3">
                   <div>
-                    <p className="text-[#7D6C67]">{isFb ? 'Page Access Token' : 'Encrypted Token'}</p>
+                    <p className="text-[#7D6C67]">{isFb ? t.bots.pageTokenCol : t.channels.credentialsTitle}</p>
                     <p className="font-mono text-[#FAF7F2] mt-0.5">
-                      {bot.tokenMasked || 'Not configured'}
+                      {bot.tokenMasked || t.common.notSet}
                     </p>
                   </div>
                   <div>
-                    <p className="text-[#7D6C67]">Sync Mode</p>
+                    <p className="text-[#7D6C67]">{t.bots.webhookCol}</p>
                     <p className="text-[#FAF7F2] mt-0.5">
-                      {bot.syncMode === 'polling' ? 'Live Polling' : 'Webhook'} (
-                      {bot.webhookStatus || 'unset'})
+                      {bot.syncMode === 'polling' ? t.bots.syncModeLivePolling : t.bots.syncModeWebhook} (
+                      {bot.webhookStatus || t.common.notSet})
                     </p>
                   </div>
                   <div>
-                    <p className="text-[#7D6C67]">Last Sync</p>
+                    <p className="text-[#7D6C67]">{t.bots.lastSyncCol}</p>
                     <p className="font-mono text-[#C7B7B2] mt-0.5 tabular-nums">
                       {bot.lastSyncAt
-                        ? new Date(bot.lastSyncAt).toLocaleString([], {
+                        ? new Date(bot.lastSyncAt).toLocaleString(locale, {
                             month: 'short',
                             day: 'numeric',
                             hour: '2-digit',
                             minute: '2-digit',
                           })
-                        : 'Never'}
+                        : t.common.never}
                     </p>
                   </div>
                   <div>
-                    <p className="text-[#7D6C67]">Inbox Reply Mode</p>
+                    <p className="text-[#7D6C67]">{t.bots.replyModeCol}</p>
                     <p className="text-[#C7B7B2] mt-0.5">
                       {isFb
                         ? bot.permissions?.allowFlows === true
-                          ? 'Manual + Flows On'
-                          : 'Manual Human Inbox'
+                          ? t.bots.manualPlusFlows
+                          : t.bots.manualHumanOnly
                         : [
-                            bot.permissions?.allowBroadcast !== false && 'Broadcast',
-                            bot.permissions?.allowFlows !== false && 'Flows',
+                            bot.permissions?.allowBroadcast !== false && t.nav.broadcast,
+                            bot.permissions?.allowFlows !== false && t.nav.flows,
                             bot.permissions?.allowMedia !== false && 'Media',
                           ]
                             .filter(Boolean)
-                            .join(' · ') || 'Restricted'}
+                            .join(' · ') || t.bots.restricted}
                     </p>
                   </div>
                 </div>
@@ -1091,7 +1117,7 @@ export const BotManagementPage: React.FC = () => {
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${testingId === bot.id ? 'animate-spin' : ''}`}
                       />
-                      {isFb ? 'Verify & Sync Webhook' : 'Test Connection'}
+                      {isFb ? t.bots.verifySyncWebhook : t.bots.testConnection}
                     </button>
                     <button
                       type="button"
@@ -1100,7 +1126,7 @@ export const BotManagementPage: React.FC = () => {
                       className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs font-medium text-[#FAF7F2] hover:bg-white/5 cursor-pointer disabled:opacity-50"
                     >
                       <Power className="w-3.5 h-3.5" />
-                      {bot.status === 'connected' ? 'Disconnect' : isFb ? 'Reconnect' : 'Connect'}
+                      {bot.status === 'connected' ? t.bots.disconnectBtn : isFb ? t.bots.reconnectBtn : t.bots.connectBtn}
                     </button>
                   </div>
 
@@ -1108,7 +1134,7 @@ export const BotManagementPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => openEditModal(bot)}
-                      aria-label="Edit bot"
+                      aria-label={t.common.edit}
                       className="p-2 rounded-lg border border-white/10 text-[#C7B7B2] hover:text-white cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
@@ -1116,7 +1142,7 @@ export const BotManagementPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => deleteBot(bot.id)}
-                      aria-label="Delete bot"
+                      aria-label={t.common.delete}
                       className="p-2 rounded-lg border border-white/10 text-red-400 hover:bg-red-950/40 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1139,8 +1165,10 @@ export const BotManagementPage: React.FC = () => {
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
                 {editingBot
-                  ? `Edit ${editingBot.name}`
-                  : `Connect ${platform === 'viber' ? 'Viber' : 'Telegram'} Bot`}
+                  ? tf(t.bots.modalEditTitle, { name: editingBot.name })
+                  : tf(t.bots.modalConnectTitle, {
+                      platform: platform === 'viber' ? t.common.viber : t.common.telegram,
+                    })}
               </h3>
               <button
                 type="button"
@@ -1159,14 +1187,14 @@ export const BotManagementPage: React.FC = () => {
 
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#C7B7B2]">
-                {editingBot?.platform === 'facebook' ? 'Page Display Label' : 'Custom Bot Name'}
+                {editingBot?.platform === 'facebook' ? t.bots.pageLabelField : t.bots.botNameField}
               </label>
               <input
                 type="text"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g., Forever Support Desk"
+                placeholder={t.bots.customBotNamePlaceholder}
                 className="w-full rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-sm text-white focus:border-[#D4AF37] focus:outline-none"
               />
             </div>
@@ -1175,8 +1203,8 @@ export const BotManagementPage: React.FC = () => {
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-[#C7B7B2]">
                   {platform === 'viber'
-                    ? 'Viber Auth Token (from Viber Partners)'
-                    : 'Telegram Bot API Token (from @BotFather)'}
+                    ? t.bots.viberTokenLabel
+                    : t.bots.telegramTokenLabel}
                 </label>
                 <input
                   type="password"
@@ -1184,13 +1212,13 @@ export const BotManagementPage: React.FC = () => {
                   onChange={(e) => setToken(e.target.value)}
                   placeholder={
                     editingBot?.tokenMasked
-                      ? `Current: ${editingBot.tokenMasked} (leave blank to keep)`
-                      : 'Paste real API token...'
+                      ? `${editingBot.tokenMasked} — ${t.bots.tokenPlaceholderKeep}`
+                      : t.bots.tokenPlaceholderNew
                   }
                   className="w-full rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-sm font-mono text-white focus:border-[#D4AF37] focus:outline-none"
                 />
                 <p className="text-[11px] text-[#7D6C67]">
-                  Tokens are verified against the official API and encrypted on the server.
+                  {t.bots.tokenSecurityNote}
                 </p>
               </div>
             )}
@@ -1198,7 +1226,7 @@ export const BotManagementPage: React.FC = () => {
             {platform === 'telegram' && (
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-[#C7B7B2]">
-                  Incoming Message Mode
+                  {t.bots.incomingModeLabel}
                 </label>
                 <select
                   value={syncMode}
@@ -1206,10 +1234,10 @@ export const BotManagementPage: React.FC = () => {
                   className="w-full rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-sm text-white focus:border-[#D4AF37] focus:outline-none"
                 >
                   <option value="polling">
-                    Live Polling (Recommended — works immediately)
+                    {t.bots.modePolling}
                   </option>
                   <option value="webhook">
-                    HTTPS Webhook (Requires public HTTPS callback URL)
+                    {t.bots.modeWebhook}
                   </option>
                 </select>
               </div>
@@ -1217,15 +1245,15 @@ export const BotManagementPage: React.FC = () => {
 
             <div className="space-y-2 border-t border-white/10 pt-3">
               <p className="text-xs font-medium text-[#C7B7B2]">
-                {editingBot?.platform === 'facebook' ? 'Facebook Page Permissions' : 'Bot Permissions'}
+                {editingBot?.platform === 'facebook' ? t.bots.fbPermissionsTitle : t.bots.botPermissionsTitle}
               </p>
               <div className="grid grid-cols-2 gap-2 text-xs text-[#FAF7F2]">
                 {(
                   [
-                    ['allowBroadcast', 'Allow Broadcasts'],
-                    ['allowFlows', 'Allow Flow Auto-Replies'],
-                    ['allowMedia', 'Allow Image/Audio/File'],
-                    ['autoCreateCustomer', 'Auto-Register Customers'],
+                    ['allowBroadcast', t.bots.permBroadcast],
+                    ['allowFlows', t.bots.permFlows],
+                    ['allowMedia', t.bots.permMedia],
+                    ['autoCreateCustomer', t.bots.permAutoCustomer],
                   ] as const
                 ).map(([key, label]) => (
                   <label key={key} className="flex items-center gap-2 cursor-pointer">
@@ -1243,7 +1271,7 @@ export const BotManagementPage: React.FC = () => {
               </div>
               {editingBot?.platform === 'facebook' && (
                 <p className="text-[11px] text-[#9C8B86]">
-                  Auto-replies (Flows) are OFF by default on Facebook Pages so incoming customer messages go straight to your human Messenger Inbox unless explicitly turned on.
+                  {t.bots.fbFlowsDefaultNote}
                 </p>
               )}
             </div>
@@ -1254,7 +1282,7 @@ export const BotManagementPage: React.FC = () => {
                 onClick={() => setModalOpen(false)}
                 className="px-4 py-2 rounded-lg border border-white/10 text-xs text-[#C7B7B2] hover:bg-white/5 cursor-pointer"
               >
-                Cancel
+                {t.common.cancel}
               </button>
               <button
                 type="submit"
@@ -1262,10 +1290,10 @@ export const BotManagementPage: React.FC = () => {
                 className="px-4 py-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer"
               >
                 {submitting
-                  ? 'Saving...'
+                  ? t.common.saving
                   : editingBot?.platform === 'facebook'
-                  ? 'Save Page Settings'
-                  : 'Verify & Save Bot'}
+                  ? t.bots.savePageSettingsBtn
+                  : t.bots.verifySaveBotBtn}
               </button>
             </div>
           </form>

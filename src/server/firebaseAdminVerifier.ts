@@ -6,13 +6,22 @@ import {
 
 export async function verifyBearerToken(token: string): Promise<WorkspaceIdentity> {
   try {
-    const [{ initializeApp, getApps }, { getAuth }] = await Promise.all([
+    const [{ cert, initializeApp, getApps }, { getAuth }] = await Promise.all([
       import('firebase-admin/app'),
       import('firebase-admin/auth'),
     ]);
     if (!getApps().length) {
       const firebaseConfig = getServerFirebaseConfig();
-      initializeApp({ projectId: firebaseConfig.projectId });
+      const saJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+      if (saJson) {
+        const parsed = JSON.parse(saJson) as Record<string, string>;
+        initializeApp({
+          credential: cert(parsed),
+          projectId: parsed.project_id || firebaseConfig.projectId,
+        });
+      } else {
+        initializeApp({ projectId: firebaseConfig.projectId });
+      }
     }
     const decoded = await getAuth().verifyIdToken(token);
     if (!decoded.email_verified) {

@@ -18,12 +18,14 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useLanguage } from '../context/LanguageContext';
 import { SecureAssetImage } from '../components/SecureAssetImage';
 import { resolveApiUrl } from '../lib/apiClient';
 import { DEFAULT_MAX_FACEBOOK_PAGES, parsePriceAmount } from '../lib/subscription';
 import type { BankAccountRecord, PricingPlanItem } from '../types';
 
 export const BillingAndSupportPage: React.FC = () => {
+  const { t, tf, locale } = useLanguage();
   const {
     user,
     userProfile,
@@ -125,7 +127,7 @@ export const BillingAndSupportPage: React.FC = () => {
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Screenshot upload failed.',
+        text: err instanceof Error ? err.message : t.billing.errUploadFailed,
       });
     } finally {
       setUploading(false);
@@ -139,28 +141,28 @@ export const BillingAndSupportPage: React.FC = () => {
 
     const parsedAmount = Math.round(Number(amountInput));
     if (!Number.isFinite(parsedAmount) || parsedAmount < 1) {
-      setFeedback({ type: 'err', text: 'Please enter a valid payment amount (>= 1).' });
+      setFeedback({ type: 'err', text: t.billing.validAmountErr });
       return;
     }
 
     const bankTypeLabel = selectedBank?.bankName || customBankType.trim();
     if (!bankTypeLabel) {
-      setFeedback({ type: 'err', text: 'Please select a payment bank or enter Bank Type.' });
+      setFeedback({ type: 'err', text: t.billing.errSelectPlanBank });
       return;
     }
 
     if (!accountId.trim()) {
-      setFeedback({ type: 'err', text: 'Please enter your Account ID or sender name.' });
+      setFeedback({ type: 'err', text: t.billing.errEnterSenderTx });
       return;
     }
 
     if (!transactionId.trim()) {
-      setFeedback({ type: 'err', text: 'Please enter your payment Transaction ID.' });
+      setFeedback({ type: 'err', text: t.billing.errEnterSenderTx });
       return;
     }
 
     if (!screenshotUrl) {
-      setFeedback({ type: 'err', text: 'Please upload your payment receipt screenshot.' });
+      setFeedback({ type: 'err', text: t.billing.errUploadReceipt });
       return;
     }
 
@@ -180,12 +182,12 @@ export const BillingAndSupportPage: React.FC = () => {
       setScreenshotUrl('');
       setFeedback({
         type: 'ok',
-        text: 'Payment request submitted with status Pending. Your subscription level will upgrade automatically once an Administrator approves your payment.',
+        text: t.billing.paymentSubmittedMsg,
       });
     } catch (err) {
       setFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to submit payment request.',
+        text: err instanceof Error ? err.message : t.billing.errUploadFailed,
       });
     } finally {
       setSubmitting(false);
@@ -196,7 +198,7 @@ export const BillingAndSupportPage: React.FC = () => {
     if (!iso) return '—';
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '—';
-    return d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
+    return d.toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' });
   };
 
   return (
@@ -207,10 +209,10 @@ export const BillingAndSupportPage: React.FC = () => {
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-medium text-[#FDE68A]">
               <Sparkles className="w-4 h-4 text-[#D4AF37]" />
-              <span>Subscription &amp; Billing Status</span>
+              <span>{t.billing.accountStatusTitle}</span>
             </div>
             <h2 className="font-display text-xl font-bold text-[#FAF7F2]">
-              {subscriptionStatus.planName || 'Unactivated'}
+              {subscriptionStatus.planName || t.subscription.unactivatedPlan}
             </h2>
           </div>
 
@@ -223,14 +225,14 @@ export const BillingAndSupportPage: React.FC = () => {
               }`}
             >
               {subscriptionStatus.isAdmin
-                ? 'Admin Unlimited'
+                ? t.subscription.adminUnlimited
                 : subscriptionStatus.isUnlimited
-                ? 'Lifetime Active'
+                ? t.subscription.lifetimeActive
                 : subscriptionStatus.active
-                ? 'Account Active'
+                ? t.billing.accountActiveBadge
                 : subscriptionStatus.isPendingActivation
-                ? 'Pending Activation'
-                : 'Expired'}
+                ? t.subscription.pendingActivation
+                : t.common.expired}
             </span>
 
             <span
@@ -244,22 +246,29 @@ export const BillingAndSupportPage: React.FC = () => {
                   : 'border-white/15 bg-[#0B0608] text-[#C7B7B2]'
               }`}
             >
-              Payment: {currentPaymentStatus}
+              {t.billing.paymentPrefix}{' '}
+              {currentPaymentStatus === 'approved'
+                ? t.common.approved
+                : currentPaymentStatus === 'pending'
+                ? t.common.pending
+                : currentPaymentStatus === 'rejected'
+                ? t.common.rejected
+                : t.billing.statusNone}
             </span>
           </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-4 text-xs">
           <div className="rounded-xl border border-white/10 bg-[#0B0608]/80 p-3.5 space-y-1">
-            <p className="text-[#9C8B86]">Current Level</p>
+            <p className="text-[#9C8B86]">{t.billing.currentPlan}</p>
             <p className="font-semibold text-[#FDE68A] truncate">
-              {subscriptionStatus.planName}
+              {subscriptionStatus.planName || t.subscription.unactivatedPlan}
             </p>
           </div>
           <div className="rounded-xl border border-white/10 bg-[#0B0608]/80 p-3.5 space-y-1">
             <p className="text-[#9C8B86] flex items-center gap-1">
               <Calendar className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span>Start Date</span>
+              <span>{t.billing.planStart}</span>
             </p>
             <p className="font-mono text-[#FAF7F2] tabular-nums">
               {formatDate(subscriptionStatus.planStartDate)}
@@ -268,29 +277,29 @@ export const BillingAndSupportPage: React.FC = () => {
           <div className="rounded-xl border border-white/10 bg-[#0B0608]/80 p-3.5 space-y-1">
             <p className="text-[#9C8B86] flex items-center gap-1">
               <Calendar className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span>Expiration Date</span>
+              <span>{t.billing.expiresAt}</span>
             </p>
             <p className="font-mono text-[#FAF7F2] tabular-nums">
               {subscriptionStatus.isUnlimited
-                ? 'Unlimited'
+                ? t.common.unlimited
                 : formatDate(subscriptionStatus.expiresAt)}
             </p>
           </div>
           <div className="rounded-xl border border-white/10 bg-[#0B0608]/80 p-3.5 space-y-1">
             <p className="text-[#9C8B86] flex items-center gap-1">
               <Clock className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span>Remaining Days</span>
+              <span>{t.billing.remainingDays}</span>
             </p>
             <p className="font-display text-lg font-bold text-[#FAF7F2] tabular-nums">
               {subscriptionStatus.isUnlimited
                 ? '∞'
-                : `${subscriptionStatus.daysRemaining} Days`}
+                : `${subscriptionStatus.daysRemaining} ${t.common.days}`}
             </p>
           </div>
           <div className="rounded-xl border border-white/10 bg-[#0B0608]/80 p-3.5 space-y-1">
             <p className="text-[#9C8B86] flex items-center gap-1">
               <Bot className="w-3.5 h-3.5 text-purple-300" />
-              <span>Viber Bot Quota</span>
+              <span>{t.billing.viberBotsQuota}</span>
             </p>
             <p className="font-display text-lg font-bold text-[#FAF7F2] tabular-nums">
               {viberCount} /{' '}
@@ -300,7 +309,7 @@ export const BillingAndSupportPage: React.FC = () => {
           <div className="rounded-xl border border-white/10 bg-[#0B0608]/80 p-3.5 space-y-1">
             <p className="text-[#9C8B86] flex items-center gap-1">
               <Bot className="w-3.5 h-3.5 text-sky-300" />
-              <span>Telegram Bot Quota</span>
+              <span>{t.billing.tgBotsQuota}</span>
             </p>
             <p className="font-display text-lg font-bold text-[#FAF7F2] tabular-nums">
               {telegramCount} /{' '}
@@ -310,7 +319,7 @@ export const BillingAndSupportPage: React.FC = () => {
           <div className="rounded-xl border border-white/10 bg-[#0B0608]/80 p-3.5 space-y-1">
             <p className="text-[#9C8B86] flex items-center gap-1">
               <Bot className="w-3.5 h-3.5 text-blue-400" />
-              <span>Facebook Page Quota</span>
+              <span>{t.billing.fbPagesQuota}</span>
             </p>
             <p className="font-display text-lg font-bold text-[#FAF7F2] tabular-nums">
               {facebookCount} /{' '}
@@ -325,10 +334,10 @@ export const BillingAndSupportPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="font-display text-base font-semibold text-[#FDE68A]">
-              Available Subscription Levels
+              {t.billing.selectPlanTitle}
             </h3>
             <p className="text-xs text-[#9C8B86]">
-              Select a Subscription Level below to auto-fill the payment form.
+              {t.billing.availablePlansDesc}
             </p>
           </div>
           <span className="text-xs text-[#9C8B86]">{pricingConfig.currency || 'MMK'}</span>
@@ -366,9 +375,9 @@ export const BillingAndSupportPage: React.FC = () => {
                 </p>
 
                 <div className="text-xs text-[#C7B7B2] tabular-nums space-y-1">
-                  <p>Duration: {plan.durationDays} Days</p>
+                  <p>{tf(t.billing.durationLabel, { days: plan.durationDays })}</p>
                   <p>
-                    Channel Limits: {vMax} Viber · {tMax} Telegram · {fbMax} Facebook
+                    {tf(t.billing.channelLimitsLabel, { v: vMax, t: tMax, fb: fbMax })}
                   </p>
                 </div>
 
@@ -388,7 +397,7 @@ export const BillingAndSupportPage: React.FC = () => {
                       : 'border border-white/15 bg-[#0B0608] text-[#FDE68A] hover:border-[#D4AF37]/50'
                   }`}
                 >
-                  {isSelected ? 'Selected Plan' : 'Choose Plan'}
+                  {isSelected ? t.billing.selectedPlanBtn : t.billing.choosePlanBtn}
                 </button>
               </div>
             );
@@ -404,17 +413,17 @@ export const BillingAndSupportPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <Landmark className="w-4 h-4 text-[#D4AF37]" />
               <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-                Payment Bank Accounts
+                {t.billing.selectBankTitle}
               </h3>
             </div>
             <span className="text-[11px] text-[#9C8B86] tabular-nums">
-              {activeBanks.length} Active
+              {tf(t.billing.activeBanksCount, { count: activeBanks.length })}
             </span>
           </div>
 
           {activeBanks.length === 0 ? (
             <div className="rounded-xl border border-dashed border-white/15 bg-[#0B0608] p-6 text-center text-xs text-[#9C8B86]">
-              No active bank accounts have been published by the Administrator yet. Contact support below for manual transfer details.
+              {t.billing.noBanksDesc}
             </div>
           ) : (
             <div className="space-y-3">
@@ -478,12 +487,12 @@ export const BillingAndSupportPage: React.FC = () => {
                         {copiedId === bank.id ? (
                           <>
                             <Check className="w-3 h-3 text-emerald-400" />
-                            <span>Copied</span>
+                            <span>{t.common.copied}</span>
                           </>
                         ) : (
                           <>
                             <Copy className="w-3 h-3" />
-                            <span>Copy</span>
+                            <span>{t.common.copy}</span>
                           </>
                         )}
                       </button>
@@ -513,10 +522,10 @@ export const BillingAndSupportPage: React.FC = () => {
             <CreditCard className="w-4 h-4 text-[#D4AF37]" />
             <div>
               <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-                Submit Payment Confirmation
+                {t.billing.formTitle}
               </h3>
               <p className="text-xs text-[#9C8B86]">
-                ငွေလွှဲပြီးပါက အချက်အလက်နှင့် Screenshot တင်သွင်းပါ (Admin စစ်ဆေး Approve လုပ်မှ Level တက်ပါမည်)
+                {t.billing.formSubtitle}
               </p>
             </div>
           </div>
@@ -541,7 +550,7 @@ export const BillingAndSupportPage: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#C7B7B2]">
-                Subscription Level
+                {t.billing.levelCol}
               </label>
               <select
                 value={selectedPlan?.id || ''}
@@ -553,7 +562,7 @@ export const BillingAndSupportPage: React.FC = () => {
               >
                 {pricingConfig.plans.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} — {p.priceText} ({p.durationDays}d)
+                    {p.name} — {p.priceText} ({p.durationDays}{t.common.dayShort})
                   </option>
                 ))}
               </select>
@@ -561,7 +570,7 @@ export const BillingAndSupportPage: React.FC = () => {
 
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#C7B7B2]">
-                Bank Type
+                {t.billing.selectBankTitle}
               </label>
               {activeBanks.length > 0 ? (
                 <select
@@ -584,7 +593,7 @@ export const BillingAndSupportPage: React.FC = () => {
                   required
                   value={customBankType}
                   onChange={(e) => setCustomBankType(e.target.value)}
-                  placeholder="e.g., KBZPay / Wave Money / AYA Pay"
+                  placeholder={t.billing.customBankPlaceholder}
                   className="w-full rounded-xl border border-white/15 bg-[#0B0608] px-3.5 py-2.5 text-xs text-white focus:border-[#D4AF37] focus:outline-none"
                 />
               )}
@@ -592,7 +601,7 @@ export const BillingAndSupportPage: React.FC = () => {
 
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#C7B7B2]">
-                Amount ({pricingConfig.currency || 'MMK'})
+                {tf(t.billing.amountLabel, { currency: pricingConfig.currency || 'MMK' })}
               </label>
               <input
                 type="number"
@@ -606,14 +615,14 @@ export const BillingAndSupportPage: React.FC = () => {
 
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#C7B7B2]">
-                Account ID (Sender Name / Account / Email)
+                {t.billing.senderAccountLabel}
               </label>
               <input
                 type="text"
                 required
                 value={accountId}
                 onChange={(e) => setAccountId(e.target.value)}
-                placeholder="Your sending account or email"
+                placeholder={t.billing.senderAccountPlaceholder}
                 className="w-full rounded-xl border border-white/15 bg-[#0B0608] px-3.5 py-2.5 text-xs text-white focus:border-[#D4AF37] focus:outline-none"
               />
             </div>
@@ -621,26 +630,26 @@ export const BillingAndSupportPage: React.FC = () => {
 
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-[#C7B7B2]">
-              Transaction ID / Reference Number
+              {t.billing.txIdLabel}
             </label>
             <input
               type="text"
               required
               value={transactionId}
               onChange={(e) => setTransactionId(e.target.value)}
-              placeholder="e.g., KBZ-010099882211"
+              placeholder={t.billing.txIdPlaceholder}
               className="w-full rounded-xl border border-white/15 bg-[#0B0608] px-3.5 py-2.5 text-xs font-mono text-white focus:border-[#D4AF37] focus:outline-none"
             />
           </div>
 
           <div className="space-y-2">
             <label className="block text-xs font-medium text-[#C7B7B2]">
-              Payment Screenshot
+              {t.billing.screenshotLabel}
             </label>
             <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 rounded-xl border border-dashed border-[#D4AF37]/35 bg-[#0B0608] p-4">
               <label className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/40 bg-[#1B0D12] px-4 py-2 text-xs font-semibold text-[#FDE68A] hover:bg-[#7F1D1D]/30 cursor-pointer whitespace-nowrap">
                 <Upload className="w-3.5 h-3.5" />
-                <span>{uploading ? 'Uploading...' : 'Upload Screenshot'}</span>
+                <span>{uploading ? t.common.uploading : t.billing.uploadScreenshotBtn}</span>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp,image/gif"
@@ -655,25 +664,25 @@ export const BillingAndSupportPage: React.FC = () => {
                   <div className="h-14 w-14 rounded-lg overflow-hidden border border-white/15 shrink-0">
                     <SecureAssetImage
                       src={screenshotUrl}
-                      alt="Uploaded payment receipt"
+                      alt={t.billing.screenshotLabel}
                       className="w-full h-full object-cover cursor-pointer"
                       onClick={() => setPreviewUrl(screenshotUrl)}
                     />
                   </div>
                   <div className="text-xs space-y-0.5">
-                    <p className="text-emerald-300 font-medium">Screenshot attached</p>
+                    <p className="text-emerald-300 font-medium">{t.billing.screenshotAttached}</p>
                     <button
                       type="button"
                       onClick={() => setPreviewUrl(screenshotUrl)}
                       className="text-[11px] text-[#FDE68A] hover:underline cursor-pointer"
                     >
-                      Click to inspect
+                      {t.billing.clickToInspect}
                     </button>
                   </div>
                 </div>
               ) : (
                 <p className="text-xs text-[#9C8B86]">
-                  PNG, JPG, WEBP receipt image required for Administrator verification.
+                  {t.billing.receiptHint}
                 </p>
               )}
             </div>
@@ -684,7 +693,7 @@ export const BillingAndSupportPage: React.FC = () => {
             disabled={submitting || uploading}
             className="w-full py-3 rounded-xl bg-gradient-to-r from-[#991B1B] to-[#D97706] text-xs sm:text-sm font-semibold text-white hover:brightness-110 transition disabled:opacity-50 cursor-pointer"
           >
-            {submitting ? 'Submitting Payment...' : 'Submit Payment Request'}
+            {submitting ? t.billing.submittingBtn : t.billing.submitPaymentBtn}
           </button>
         </form>
       </div>
@@ -693,26 +702,26 @@ export const BillingAndSupportPage: React.FC = () => {
       <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-            My Payment Submissions ({myPayments.length})
+            {tf(t.billing.myPaymentsTitle, { count: myPayments.length })}
           </h3>
         </div>
 
         {myPayments.length === 0 ? (
           <p className="text-xs text-[#9C8B86] py-6 text-center">
-            No payment requests submitted yet.
+            {t.billing.noPaymentsYet}
           </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-white/10 text-[#9C8B86]">
-                  <th className="py-2.5 pr-4 font-medium">Date</th>
-                  <th className="py-2.5 pr-4 font-medium">Level</th>
-                  <th className="py-2.5 pr-4 font-medium">Bank / Tx ID</th>
-                  <th className="py-2.5 pr-4 font-medium">Amount</th>
-                  <th className="py-2.5 pr-4 font-medium">Status</th>
-                  <th className="py-2.5 pr-4 font-medium">Admin Note</th>
-                  <th className="py-2.5 font-medium text-right">Receipt</th>
+                  <th className="py-2.5 pr-4 font-medium">{t.billing.dateCol}</th>
+                  <th className="py-2.5 pr-4 font-medium">{t.billing.levelCol}</th>
+                  <th className="py-2.5 pr-4 font-medium">{t.billing.bankTxCol}</th>
+                  <th className="py-2.5 pr-4 font-medium">{t.billing.amountCol}</th>
+                  <th className="py-2.5 pr-4 font-medium">{t.billing.statusCol}</th>
+                  <th className="py-2.5 pr-4 font-medium">{t.billing.adminNoteCol}</th>
+                  <th className="py-2.5 font-medium text-right">{t.billing.receiptCol}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
@@ -720,7 +729,7 @@ export const BillingAndSupportPage: React.FC = () => {
                   <tr key={p.id} className="hover:bg-white/[0.02]">
                     <td className="py-3 pr-4 font-mono text-[11px] text-[#C7B7B2] tabular-nums whitespace-nowrap">
                       {p.createdAtIso
-                        ? new Date(p.createdAtIso).toLocaleString([], {
+                        ? new Date(p.createdAtIso).toLocaleString(locale, {
                             month: 'short',
                             day: 'numeric',
                             hour: '2-digit',
@@ -748,7 +757,11 @@ export const BillingAndSupportPage: React.FC = () => {
                             : 'bg-amber-950/60 text-amber-200 border border-amber-500/40'
                         }`}
                       >
-                        {p.status}
+                        {p.status === 'approved'
+                          ? t.common.approved
+                          : p.status === 'rejected'
+                          ? t.common.rejected
+                          : t.common.pending}
                       </span>
                     </td>
                     <td className="py-3 pr-4 text-[#C7B7B2] max-w-[200px] truncate">
@@ -762,7 +775,7 @@ export const BillingAndSupportPage: React.FC = () => {
                           className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#0B0608] px-2.5 py-1 text-[11px] text-[#FDE68A] hover:border-[#D4AF37] cursor-pointer whitespace-nowrap"
                         >
                           <Eye className="w-3 h-3" />
-                          <span>View</span>
+                          <span>{t.billing.viewBtn}</span>
                         </button>
                       ) : (
                         '—'
@@ -782,18 +795,17 @@ export const BillingAndSupportPage: React.FC = () => {
           <div className="flex items-center gap-2">
             <PhoneCall className="w-4 h-4 text-[#D4AF37]" />
             <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-              Official Admin Support Contacts
+              {t.billing.supportContactsTitle}
             </h3>
           </div>
           <span className="text-[11px] text-[#9C8B86] tabular-nums">
-            {activeContacts.length} Active
+            {tf(t.billing.activeBanksCount, { count: activeContacts.length })}
           </span>
         </div>
 
         {activeContacts.length === 0 ? (
           <p className="text-xs text-[#9C8B86]">
-            {pricingConfig.contactText ||
-              'Support contact details will appear here once published by the Administrator.'}
+            {pricingConfig.contactText || t.billing.noSupportContacts}
           </p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -850,7 +862,7 @@ export const BillingAndSupportPage: React.FC = () => {
           <div className="max-w-lg w-full rounded-2xl border border-[#D4AF37]/40 bg-[#140A0D] p-4 space-y-3">
             <div className="flex items-center justify-between border-b border-white/10 pb-2">
               <span className="text-xs font-semibold text-[#FDE68A]">
-                Payment Receipt Screenshot
+                {t.billing.receiptModalTitle}
               </span>
               <button
                 type="button"
@@ -863,7 +875,7 @@ export const BillingAndSupportPage: React.FC = () => {
             <div className="max-h-[70vh] overflow-auto rounded-xl bg-[#0B0608] flex items-center justify-center p-2">
               <SecureAssetImage
                 src={previewUrl}
-                alt="Payment screenshot"
+                alt={t.billing.receiptModalTitle}
                 className="max-h-[65vh] w-auto object-contain rounded-lg"
               />
             </div>

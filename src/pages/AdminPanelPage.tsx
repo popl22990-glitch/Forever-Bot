@@ -32,6 +32,8 @@ import {
   Bell,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useLanguage } from '../context/LanguageContext';
+import type { Translations } from '../i18n/types';
 import { SecureAssetImage } from '../components/SecureAssetImage';
 import { MaintenanceView } from '../components/MaintenanceView';
 import { resolveApiUrl } from '../lib/apiClient';
@@ -70,34 +72,39 @@ type AdminTab =
   | 'telegram_alerts'
   | 'maintenance';
 
-const ADMIN_TABS: Array<{
+function getAdminTabs(ap: Translations['adminPanel']): Array<{
   id: AdminTab;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-}> = [
-  { id: 'overview', label: 'Overview', icon: LayoutGrid },
-  { id: 'users', label: 'Users & Expiry', icon: Users },
-  { id: 'payments', label: 'Banks & Payments', icon: CreditCard },
-  { id: 'pricing', label: 'Subscriptions', icon: Tag },
-  { id: 'contacts', label: 'Contacts', icon: PhoneCall },
-  { id: 'bot_health', label: 'Bot Health', icon: Activity },
-  { id: 'security', label: 'Security Center', icon: Lock },
-  { id: 'telegram_alerts', label: 'TG Owner Alerts', icon: Bell },
-  { id: 'maintenance', label: 'Maintenance', icon: Wrench },
-];
+}> {
+  return [
+    { id: 'overview', label: ap.tabOverview, icon: LayoutGrid },
+    { id: 'users', label: ap.tabUsers, icon: Users },
+    { id: 'payments', label: ap.tabPayments, icon: CreditCard },
+    { id: 'pricing', label: ap.tabPricing, icon: Tag },
+    { id: 'contacts', label: ap.tabContacts, icon: PhoneCall },
+    { id: 'bot_health', label: ap.tabBotHealth, icon: Activity },
+    { id: 'security', label: ap.tabSecurity, icon: Lock },
+    { id: 'telegram_alerts', label: ap.tabTelegramAlerts, icon: Bell },
+    { id: 'maintenance', label: ap.tabMaintenance, icon: Wrench },
+  ];
+}
 
 const BANK_PRESETS = ['Wave Money', 'KBZPay', 'AYA Pay', 'CB Pay'];
 
-function healthBadgeMeta(status?: BotHealthStatus | string) {
+function healthBadgeMeta(
+  status: BotHealthStatus | string | undefined,
+  common: Translations['common']
+) {
   switch (status) {
     case 'connected':
       return {
-        label: 'Connected',
+        label: common.connected,
         cls: 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300',
       };
     case 'disconnected':
       return {
-        label: 'Disconnected',
+        label: common.disconnected,
         cls: 'border-white/20 bg-white/5 text-[#C7B7B2]',
       };
     case 'invalid_token':
@@ -118,13 +125,15 @@ function healthBadgeMeta(status?: BotHealthStatus | string) {
     case 'api_error':
     default:
       return {
-        label: 'API Error',
+        label: common.error,
         cls: 'border-red-500/40 bg-red-950/50 text-red-300',
       };
   }
 }
 
 export const AdminPanelPage: React.FC = () => {
+  const { t, tf, locale } = useLanguage();
+  const adminTabs = useMemo(() => getAdminTabs(t.adminPanel), [t.adminPanel]);
   const {
     isSuperAdmin,
     allUsers,
@@ -570,7 +579,7 @@ export const AdminPanelPage: React.FC = () => {
       setBankAccountName('');
       setBankAccountNumber('');
       setBankCaption('');
-      setBankInstructions('ငွေလွှဲပြီးပါက Transaction ID နှင့် Screenshot တင်ပေးပါ။');
+      setBankInstructions(t.billing.formSubtitle);
       const firstPlan = pricingConfig.plans[0];
       setBankSubLevel(firstPlan?.name || 'All Plans');
       setBankPrice(firstPlan ? parsePriceAmount(firstPlan.priceAmount ?? firstPlan.priceText) : 10000);
@@ -885,32 +894,32 @@ export const AdminPanelPage: React.FC = () => {
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs text-[#FDE68A]">
               <ShieldCheck className="w-4 h-4" />
-              <span>FOREVER BOT Administrator Control Center</span>
+              <span>{t.adminPanel.title}</span>
             </div>
             <h2 className="font-display text-lg font-bold text-[#FAF7F2]">
-              SaaS Operations, Billing, Technical Health &amp; Security
+              {t.adminPanel.subtitle}
             </h2>
           </div>
 
           <div className="flex items-center gap-2 text-[11px] text-emerald-300 rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-3 py-1.5 whitespace-nowrap">
             <Lock className="w-3.5 h-3.5 shrink-0" />
-            <span>Strict Customer Data Privacy Active</span>
+            <span>{t.adminPanel.privacyBanner}</span>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[#0B0608] border border-white/10 overflow-x-auto">
-          {ADMIN_TABS.map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
+          {adminTabs.map((tabItem) => {
+            const Icon = tabItem.icon;
+            const active = tab === tabItem.id;
             return (
               <button
-                key={t.id}
+                key={tabItem.id}
                 type="button"
                 onClick={() => {
-                  setTab(t.id);
-                  if (t.id === 'bot_health') void refreshAdminBots();
-                  if (t.id === 'security') void refreshAdminSecurityData();
-                  if (t.id === 'telegram_alerts') void refreshAdminTelegramNotifications();
+                  setTab(tabItem.id);
+                  if (tabItem.id === 'bot_health') void refreshAdminBots();
+                  if (tabItem.id === 'security') void refreshAdminSecurityData();
+                  if (tabItem.id === 'telegram_alerts') void refreshAdminTelegramNotifications();
                 }}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
                   active
@@ -919,8 +928,8 @@ export const AdminPanelPage: React.FC = () => {
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
-                <span>{t.label}</span>
-                {t.id === 'payments' && overviewStats.pendingPayments > 0 && (
+                <span>{tabItem.label}</span>
+                {tabItem.id === 'payments' && overviewStats.pendingPayments > 0 && (
                   <span className="ml-1 rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-mono text-[#FDE68A] tabular-nums">
                     {overviewStats.pendingPayments}
                   </span>
@@ -953,49 +962,51 @@ export const AdminPanelPage: React.FC = () => {
         <div className="space-y-6">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-2xl border border-white/10 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Total Users</p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.totalUsers}</p>
               <p className="font-display text-2xl font-bold text-[#FAF7F2] tabular-nums">
                 {overviewStats.totalUsers}
               </p>
             </div>
             <div className="rounded-2xl border border-white/10 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Active Users</p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.activePlans}</p>
               <p className="font-display text-2xl font-bold text-emerald-400 tabular-nums">
                 {overviewStats.activeUsers}
               </p>
             </div>
             <div className="rounded-2xl border border-white/10 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Expired / Unactivated</p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.expiredUnactivated}</p>
               <p className="font-display text-2xl font-bold text-rose-400 tabular-nums">
                 {overviewStats.expiredUsers}
               </p>
             </div>
             <div className="rounded-2xl border border-white/10 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Pending Payments</p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.pendingPayments}</p>
               <p className="font-display text-2xl font-bold text-amber-300 tabular-nums">
                 {overviewStats.pendingPayments}
               </p>
             </div>
             <div className="rounded-2xl border border-white/10 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Approved Payments</p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.approvedPayments}</p>
               <p className="font-display text-2xl font-bold text-emerald-300 tabular-nums">
                 {overviewStats.approvedPayments}
               </p>
             </div>
             <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Total Revenue ({pricingConfig.currency || 'MMK'})</p>
+              <p className="text-xs text-[#9C8B86]">
+                {tf(t.adminPanel.totalRevenue, { currency: pricingConfig.currency || 'MMK' })}
+              </p>
               <p className="font-display text-2xl font-bold text-[#FDE68A] tabular-nums">
                 {overviewStats.totalRevenue.toLocaleString()}
               </p>
             </div>
             <div className="rounded-2xl border border-white/10 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Bot Technical Errors</p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.botErrors}</p>
               <p className="font-display text-2xl font-bold text-rose-400 tabular-nums">
                 {overviewStats.botErrors}
               </p>
             </div>
             <div className="rounded-2xl border border-white/10 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Security Alerts</p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.securityAlerts}</p>
               <p className="font-display text-2xl font-bold text-amber-400 tabular-nums">
                 {overviewStats.securityAlerts}
               </p>
@@ -1007,19 +1018,19 @@ export const AdminPanelPage: React.FC = () => {
             <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-                  Pending Payment Approvals
+                  {t.adminPanel.quickActionsTitle}
                 </h3>
                 <button
                   type="button"
                   onClick={() => setTab('payments')}
                   className="text-xs text-[#FDE68A] hover:underline cursor-pointer"
                 >
-                  Open Payments &rarr;
+                  {t.adminPanel.openPaymentsLink}
                 </button>
               </div>
               {paymentRequests.filter((p) => p.status === 'pending').length === 0 ? (
                 <p className="text-xs text-[#9C8B86] py-6 text-center">
-                  All submitted payment requests have been reviewed.
+                  {t.adminPanel.noPendingPayments}
                 </p>
               ) : (
                 <div className="divide-y divide-white/10">
@@ -1043,7 +1054,7 @@ export const AdminPanelPage: React.FC = () => {
                           }}
                           className="rounded-lg border border-[#D4AF37]/40 bg-[#0B0608] px-3 py-1.5 text-[11px] font-semibold text-[#FDE68A] hover:border-[#D4AF37] cursor-pointer shrink-0 whitespace-nowrap"
                         >
-                          Inspect &amp; Decide
+                          {t.adminPanel.inspectDecideBtn}
                         </button>
                       </div>
                     ))}
@@ -1055,7 +1066,7 @@ export const AdminPanelPage: React.FC = () => {
             <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-                  Recent Security &amp; Session Alerts
+                  {t.adminPanel.recentSecurityTitle}
                 </h3>
                 <button
                   type="button"
@@ -1065,12 +1076,12 @@ export const AdminPanelPage: React.FC = () => {
                   }}
                   className="text-xs text-[#FDE68A] hover:underline cursor-pointer"
                 >
-                  Security Center &rarr;
+                  {t.adminPanel.securityCenterLink}
                 </button>
               </div>
               {securityEvents.length === 0 ? (
                 <p className="text-xs text-[#9C8B86] py-6 text-center">
-                  No security events recorded yet.
+                  {t.adminPanel.noSecurityEvents}
                 </p>
               ) : (
                 <div className="divide-y divide-white/10">
@@ -1107,7 +1118,7 @@ export const AdminPanelPage: React.FC = () => {
         <div className="space-y-6">
           {!isSuperAdmin && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 px-4 py-3 text-xs text-amber-200">
-              Full user directory listing is restricted to the Super Admin ({SUPER_ADMIN_EMAIL}).
+              {tf(t.adminPanel.superAdminRestricted, { email: SUPER_ADMIN_EMAIL })}
             </div>
           )}
 
@@ -1118,17 +1129,17 @@ export const AdminPanelPage: React.FC = () => {
             >
               <div className="border-b border-white/10 pb-3">
                 <h3 className="text-sm font-semibold text-[#FAF7F2]">
-                  Pre-Assign Days &amp; Bot Quotas by Gmail
+                  {t.adminPanel.preassignTitle}
                 </h3>
                 <p className="text-xs text-[#9C8B86] mt-0.5">
-                  အကောင့်ဝင်ပြီးသား User ကိုရော မဝင်ရသေးတဲ့ Gmail ကိုပါ ရက်နှင့် Viber/Telegram Bot Limit ကြိုတင်သတ်မှတ်နိုင်ပါသည်
+                  {t.adminPanel.preassignDesc}
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-3">
                 <div className="lg:col-span-2">
                   <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                    User Gmail Address
+                    {t.adminPanel.emailLabel}
                   </label>
                   <input
                     type="email"
@@ -1140,7 +1151,9 @@ export const AdminPanelPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#C7B7B2] mb-1">Plan Name</label>
+                  <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                    {t.adminPanel.planNameField}
+                  </label>
                   <input
                     type="text"
                     value={invitePlanName}
@@ -1149,7 +1162,9 @@ export const AdminPanelPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#C7B7B2] mb-1">Days</label>
+                  <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                    {t.adminPanel.daysLabel}
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -1161,7 +1176,9 @@ export const AdminPanelPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#C7B7B2] mb-1">Max Viber</label>
+                  <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                    {t.adminPanel.maxViberLabel}
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -1172,7 +1189,9 @@ export const AdminPanelPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#C7B7B2] mb-1">Max TG</label>
+                  <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                    {t.adminPanel.maxTgLabel}
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -1183,7 +1202,9 @@ export const AdminPanelPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#C7B7B2] mb-1">Max FB</label>
+                  <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                    {t.adminPanel.maxFbLabel}
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -1199,7 +1220,7 @@ export const AdminPanelPage: React.FC = () => {
                     disabled={busy}
                     className="w-full py-2 px-4 rounded-xl bg-gradient-to-r from-[#991B1B] to-[#D97706] text-xs font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-60 whitespace-nowrap"
                   >
-                    Assign
+                    {t.adminPanel.assignBtn}
                   </button>
                 </div>
               </div>
@@ -1213,11 +1234,11 @@ export const AdminPanelPage: React.FC = () => {
                       onClick={() => {
                         setInviteLifetime(false);
                         setInviteDays(d);
-                        setInvitePlanName(`${d} Days Plan`);
+                        setInvitePlanName(`${d} ${t.common.days}`);
                       }}
                       className="px-2.5 py-1 rounded-lg border border-white/15 bg-[#0B0608] text-[11px] text-[#FDE68A] hover:border-[#D4AF37] cursor-pointer"
                     >
-                      {d} Days
+                      {d} {t.common.days}
                     </button>
                   ))}
                   <label className="inline-flex items-center gap-1.5 text-xs text-[#C7B7B2] cursor-pointer ml-2">
@@ -1227,7 +1248,7 @@ export const AdminPanelPage: React.FC = () => {
                       onChange={(e) => setInviteLifetime(e.target.checked)}
                       className="accent-[#D4AF37]"
                     />
-                    <span>Unlimited / Lifetime</span>
+                    <span>{t.adminPanel.lifetimeLabel}</span>
                   </label>
                 </div>
 
@@ -1235,7 +1256,7 @@ export const AdminPanelPage: React.FC = () => {
                   type="text"
                   value={inviteNote}
                   onChange={(e) => setInviteNote(e.target.value)}
-                  placeholder="Optional admin note..."
+                  placeholder={t.adminPanel.optionalNotePlaceholder}
                   className="w-full sm:w-64 rounded-lg border border-white/10 bg-[#0B0608] px-3 py-1.5 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
                 />
               </div>
@@ -1243,7 +1264,7 @@ export const AdminPanelPage: React.FC = () => {
               {preassignedUsers.length > 0 && (
                 <div className="border-t border-white/10 pt-3 space-y-2">
                   <p className="text-[11px] text-[#9C8B86]">
-                    Pre-Assigned Gmail Rules ({preassignedUsers.length})
+                    {tf(t.adminPanel.preassignedRulesCount, { count: preassignedUsers.length })}
                   </p>
                   <div className="flex flex-wrap gap-2">
                     {preassignedUsers.map((inv) => (
@@ -1253,13 +1274,13 @@ export const AdminPanelPage: React.FC = () => {
                       >
                         <span className="text-[#FAF7F2]">{inv.email}</span>
                         <span className="text-[#FDE68A] tabular-nums">
-                          {inv.isLifetime ? 'Unlimited' : `${inv.durationDays}d`} ·{' '}
+                          {inv.isLifetime ? t.common.unlimited : `${inv.durationDays}${t.common.dayShort}`} ·{' '}
                           {inv.maxViberBots ?? 2}V/{inv.maxTelegramBots ?? 2}T/{inv.maxFacebookPages ?? 2}FB
                         </span>
                         <button
                           type="button"
                           onClick={() => deletePreassignedUser(inv.id)}
-                          aria-label="Remove preassigned email"
+                          aria-label={t.common.remove}
                           className="text-rose-400 hover:text-rose-300 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1281,7 +1302,7 @@ export const AdminPanelPage: React.FC = () => {
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search user email or name..."
+                    placeholder={t.adminPanel.searchUsersPlaceholder}
                     className="w-full rounded-xl border border-white/15 bg-[#0B0608] pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-[#D4AF37]"
                   />
                 </div>
@@ -1292,13 +1313,17 @@ export const AdminPanelPage: React.FC = () => {
                       key={f}
                       type="button"
                       onClick={() => setStatusFilter(f)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize cursor-pointer ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                         statusFilter === f
                           ? 'bg-[#991B1B] text-white'
                           : 'text-[#C7B7B2] hover:text-white'
                       }`}
                     >
-                      {f}
+                      {f === 'all'
+                        ? t.common.all
+                        : f === 'active'
+                        ? t.adminPanel.filterActive
+                        : t.adminPanel.filterExpired}
                     </button>
                   ))}
                 </div>
@@ -1306,18 +1331,18 @@ export const AdminPanelPage: React.FC = () => {
 
               {userRows.length === 0 ? (
                 <div className="py-10 text-center text-xs text-[#9C8B86]">
-                  No users matched this filter yet.
+                  {t.adminPanel.noUsersMatch}
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-white/10 text-[#9C8B86]">
-                        <th className="py-2.5 pr-4 font-medium">User</th>
-                        <th className="py-2.5 pr-4 font-medium">Role &amp; Quotas</th>
-                        <th className="py-2.5 pr-4 font-medium">Status</th>
-                        <th className="py-2.5 pr-4 font-medium">Expiry Date</th>
-                        <th className="py-2.5 font-medium text-right">Actions</th>
+                        <th className="py-2.5 pr-4 font-medium">{t.adminPanel.userCol}</th>
+                        <th className="py-2.5 pr-4 font-medium">{t.adminPanel.roleQuotasCol}</th>
+                        <th className="py-2.5 pr-4 font-medium">{t.adminPanel.statusCol}</th>
+                        <th className="py-2.5 pr-4 font-medium">{t.adminPanel.expiryCol}</th>
+                        <th className="py-2.5 font-medium text-right">{t.adminPanel.actionsCol}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/10">
@@ -1329,44 +1354,49 @@ export const AdminPanelPage: React.FC = () => {
                             <tr className="hover:bg-white/[0.02]">
                               <td className="py-3 pr-4">
                                 <p className="font-medium text-[#FAF7F2]">
-                                  {u.displayName || 'User'}
+                                  {u.displayName || t.common.user}
                                 </p>
                                 <p className="text-[11px] text-[#9C8B86]">{u.email}</p>
                               </td>
                               <td className="py-3 pr-4">
                                 <p className="text-[#FDE68A] font-medium">
                                   {u.role === 'super_admin'
-                                    ? 'Super Admin'
+                                    ? t.common.superAdmin
                                     : u.role === 'admin'
-                                    ? 'Admin'
-                                    : 'User'}
+                                    ? t.common.admin
+                                    : t.common.user}
                                 </p>
                                 <p className="text-[11px] text-[#9C8B86] tabular-nums">
-                                  {u.planName || 'Standard'} ·{' '}
+                                  {u.planName || t.common.user} ·{' '}
                                   {sub.isAdmin
-                                    ? 'Unlimited Channels'
+                                    ? t.adminPanel.unlimitedChannels
                                     : `${sub.maxViberBots}V / ${sub.maxTelegramBots}T / ${sub.maxFacebookPages}FB`}
                                 </p>
                               </td>
                               <td className="py-3 pr-4">
                                 {sub.isUnlimited ? (
-                                  <span className="text-emerald-400 font-medium">Unlimited</span>
+                                  <span className="text-emerald-400 font-medium">
+                                    {t.common.unlimited}
+                                  </span>
                                 ) : sub.active ? (
                                   <span className="text-emerald-400 font-medium tabular-nums">
-                                    Active · {sub.daysRemaining}d left
+                                    {t.common.active} · {sub.daysRemaining}
+                                    {t.common.daysLeft}
                                   </span>
                                 ) : (
                                   <span className="text-rose-400 font-medium">
-                                    {sub.isPendingActivation ? 'Pending Days' : 'Expired'}
+                                    {sub.isPendingActivation
+                                      ? t.subscription.pendingActivation
+                                      : t.common.expired}
                                   </span>
                                 )}
                               </td>
                               <td className="py-3 pr-4 font-mono text-[11px] text-[#C7B7B2] tabular-nums">
                                 {sub.isUnlimited
-                                  ? 'No Expiry'
+                                  ? t.common.noExpiry
                                   : u.expiresAt
-                                  ? new Date(u.expiresAt).toLocaleDateString()
-                                  : 'Not Set'}
+                                  ? new Date(u.expiresAt).toLocaleDateString(locale)
+                                  : t.common.notSet}
                               </td>
                               <td className="py-3 text-right">
                                 {!isSelfSuper ? (
@@ -1377,7 +1407,7 @@ export const AdminPanelPage: React.FC = () => {
                                       onClick={() => handleQuickAddDays(u, 7)}
                                       className="px-2 py-1 rounded border border-white/15 bg-[#0B0608] text-[11px] text-[#FDE68A] hover:border-[#D4AF37] cursor-pointer"
                                     >
-                                      +7d
+                                      +7{t.common.dayShort}
                                     </button>
                                     <button
                                       type="button"
@@ -1385,7 +1415,7 @@ export const AdminPanelPage: React.FC = () => {
                                       onClick={() => handleQuickAddDays(u, 30)}
                                       className="px-2 py-1 rounded border border-white/15 bg-[#0B0608] text-[11px] text-[#FDE68A] hover:border-[#D4AF37] cursor-pointer"
                                     >
-                                      +30d
+                                      +30{t.common.dayShort}
                                     </button>
                                     <button
                                       type="button"
@@ -1394,13 +1424,13 @@ export const AdminPanelPage: React.FC = () => {
                                       className="px-2 py-1 rounded border border-white/15 bg-[#0B0608] text-[11px] text-white hover:border-[#D4AF37] cursor-pointer inline-flex items-center gap-1"
                                     >
                                       <Calendar className="w-3 h-3" />
-                                      <span>Edit / Bots</span>
+                                      <span>{t.adminPanel.editBotsBtn}</span>
                                     </button>
                                     <button
                                       type="button"
                                       disabled={busy}
                                       onClick={() => handleToggleLifetime(u)}
-                                      title="Toggle Lifetime"
+                                      title={t.common.lifetime}
                                       className="px-2 py-1 rounded border border-white/15 bg-[#0B0608] text-[11px] text-emerald-300 hover:border-emerald-400 cursor-pointer"
                                     >
                                       <InfinityIcon className="w-3 h-3" />
@@ -1409,7 +1439,7 @@ export const AdminPanelPage: React.FC = () => {
                                       type="button"
                                       disabled={busy}
                                       onClick={() => handleExpireNow(u)}
-                                      title="Expire Now"
+                                      title={t.common.expired}
                                       className="px-2 py-1 rounded border border-rose-500/30 bg-rose-950/30 text-[11px] text-rose-300 hover:border-rose-400 cursor-pointer"
                                     >
                                       <Ban className="w-3 h-3" />
@@ -1420,11 +1450,15 @@ export const AdminPanelPage: React.FC = () => {
                                       onClick={() => handleToggleRole(u)}
                                       className="px-2 py-1 rounded border border-white/15 bg-[#0B0608] text-[11px] text-[#C7B7B2] hover:text-white cursor-pointer"
                                     >
-                                      {u.role === 'admin' ? 'Set User' : 'Make Admin'}
+                                      {u.role === 'admin'
+                                        ? t.adminPanel.setUserBtn
+                                        : t.adminPanel.makeAdminBtn}
                                     </button>
                                   </div>
                                 ) : (
-                                  <span className="text-[11px] text-[#9C8B86]">Primary Owner</span>
+                                  <span className="text-[11px] text-[#9C8B86]">
+                                    {t.adminPanel.primaryOwnerBadge}
+                                  </span>
                                 )}
                               </td>
                             </tr>
@@ -1434,7 +1468,7 @@ export const AdminPanelPage: React.FC = () => {
                                   <div className="flex flex-wrap items-end gap-3">
                                     <div>
                                       <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                                        Expiry Date
+                                        {t.adminPanel.expiryDateField}
                                       </label>
                                       <input
                                         type="date"
@@ -1445,7 +1479,7 @@ export const AdminPanelPage: React.FC = () => {
                                     </div>
                                     <div>
                                       <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                                        Viber Max
+                                        {t.adminPanel.maxViberLabel}
                                       </label>
                                       <input
                                         type="number"
@@ -1458,7 +1492,7 @@ export const AdminPanelPage: React.FC = () => {
                                     </div>
                                     <div>
                                       <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                                        TG Max
+                                        {t.adminPanel.maxTgLabel}
                                       </label>
                                       <input
                                         type="number"
@@ -1471,7 +1505,7 @@ export const AdminPanelPage: React.FC = () => {
                                     </div>
                                     <div>
                                       <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                                        FB Max
+                                        {t.adminPanel.maxFbLabel}
                                       </label>
                                       <input
                                         type="number"
@@ -1484,7 +1518,7 @@ export const AdminPanelPage: React.FC = () => {
                                     </div>
                                     <div>
                                       <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                                        Plan Name
+                                        {t.adminPanel.planNameField}
                                       </label>
                                       <input
                                         type="text"
@@ -1495,7 +1529,7 @@ export const AdminPanelPage: React.FC = () => {
                                     </div>
                                     <div className="flex-1 min-w-[160px]">
                                       <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                                        Note
+                                        {t.adminPanel.noteField}
                                       </label>
                                       <input
                                         type="text"
@@ -1510,14 +1544,14 @@ export const AdminPanelPage: React.FC = () => {
                                       disabled={busy}
                                       className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] text-xs font-semibold text-white cursor-pointer"
                                     >
-                                      Save
+                                      {t.common.save}
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => setEditingUid(null)}
                                       className="px-3 py-1.5 rounded-lg border border-white/15 text-xs text-[#C7B7B2] cursor-pointer"
                                     >
-                                      Cancel
+                                      {t.common.cancel}
                                     </button>
                                   </div>
                                 </td>
@@ -1543,11 +1577,9 @@ export const AdminPanelPage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-                  User Payment Requests ({paymentRequests.length})
+                  {tf(t.adminPanel.paymentRequestsTitle, { count: paymentRequests.length })}
                 </h3>
-                <p className="text-xs text-[#9C8B86]">
-                  Approve နှိပ်မှသာ User Subscription Level, Expiration Date နှင့် Bot Quotas များ အလိုအလျောက် တက်ပါမည်။
-                </p>
+                <p className="text-xs text-[#9C8B86]">{t.adminPanel.approveHintDesc}</p>
               </div>
               <div className="flex items-center gap-1 p-1 rounded-xl bg-[#0B0608] border border-white/10">
                 {(['pending', 'approved', 'rejected', 'all'] as const).map((f) => (
@@ -1555,13 +1587,19 @@ export const AdminPanelPage: React.FC = () => {
                     key={f}
                     type="button"
                     onClick={() => setPaymentFilter(f)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                       paymentFilter === f
                         ? 'bg-[#991B1B] text-white'
                         : 'text-[#C7B7B2] hover:text-white'
                     }`}
                   >
-                    {f}
+                    {f === 'pending'
+                      ? t.common.pending
+                      : f === 'approved'
+                      ? t.common.approved
+                      : f === 'rejected'
+                      ? t.common.rejected
+                      : t.common.all}
                   </button>
                 ))}
               </div>
@@ -1569,19 +1607,19 @@ export const AdminPanelPage: React.FC = () => {
 
             {filteredPayments.length === 0 ? (
               <p className="py-8 text-center text-xs text-[#9C8B86]">
-                No {paymentFilter === 'all' ? '' : paymentFilter} payment submissions found.
+                {t.adminPanel.noPendingPayments}
               </p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-white/10 text-[#9C8B86]">
-                      <th className="py-2.5 pr-4 font-medium">User / Account ID</th>
-                      <th className="py-2.5 pr-4 font-medium">Plan &amp; Duration</th>
-                      <th className="py-2.5 pr-4 font-medium">Bank / Tx ID</th>
-                      <th className="py-2.5 pr-4 font-medium">Amount</th>
-                      <th className="py-2.5 pr-4 font-medium">Status</th>
-                      <th className="py-2.5 font-medium text-right">Actions</th>
+                      <th className="py-2.5 pr-4 font-medium">{t.adminPanel.userAccountCol}</th>
+                      <th className="py-2.5 pr-4 font-medium">{t.adminPanel.planDurationCol}</th>
+                      <th className="py-2.5 pr-4 font-medium">{t.adminPanel.bankTxCol}</th>
+                      <th className="py-2.5 pr-4 font-medium">{t.adminPanel.amountCol}</th>
+                      <th className="py-2.5 pr-4 font-medium">{t.adminPanel.statusCol}</th>
+                      <th className="py-2.5 font-medium text-right">{t.adminPanel.actionsCol}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/10">
@@ -1594,7 +1632,9 @@ export const AdminPanelPage: React.FC = () => {
                         <td className="py-3 pr-4">
                           <p className="text-[#FDE68A] font-medium">{p.subscriptionLevel}</p>
                           <p className="text-[11px] text-[#9C8B86] tabular-nums">
-                            {p.durationDays ?? 30}d · {p.maxViberBots ?? 2}V / {p.maxTelegramBots ?? 2}T / {p.maxFacebookPages ?? 2}FB
+                            {p.durationDays ?? 30}
+                            {t.common.dayShort} · {p.maxViberBots ?? 2}V /{' '}
+                            {p.maxTelegramBots ?? 2}T / {p.maxFacebookPages ?? 2}FB
                           </p>
                         </td>
                         <td className="py-3 pr-4">
@@ -1606,7 +1646,7 @@ export const AdminPanelPage: React.FC = () => {
                         </td>
                         <td className="py-3 pr-4">
                           <span
-                            className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-semibold capitalize ${
+                            className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-semibold ${
                               p.status === 'approved'
                                 ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-500/40'
                                 : p.status === 'rejected'
@@ -1614,7 +1654,11 @@ export const AdminPanelPage: React.FC = () => {
                                 : 'bg-amber-950/60 text-amber-200 border border-amber-500/40'
                             }`}
                           >
-                            {p.status}
+                            {p.status === 'approved'
+                              ? t.common.approved
+                              : p.status === 'rejected'
+                              ? t.common.rejected
+                              : t.common.pending}
                           </span>
                         </td>
                         <td className="py-3 text-right">
@@ -1628,7 +1672,7 @@ export const AdminPanelPage: React.FC = () => {
                               className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-[#0B0608] px-2.5 py-1 text-[11px] text-[#FDE68A] hover:border-[#D4AF37] cursor-pointer whitespace-nowrap"
                             >
                               <Eye className="w-3 h-3" />
-                              <span>Receipt</span>
+                              <span>{t.adminPanel.receiptBtn}</span>
                             </button>
                             {p.status === 'pending' && (
                               <>
@@ -1638,7 +1682,7 @@ export const AdminPanelPage: React.FC = () => {
                                   onClick={() => handlePaymentDecision(p, 'approved')}
                                   className="rounded-lg bg-emerald-700 hover:bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
                                 >
-                                  Approve
+                                  {t.adminPanel.approveBtn}
                                 </button>
                                 <button
                                   type="button"
@@ -1646,7 +1690,7 @@ export const AdminPanelPage: React.FC = () => {
                                   onClick={() => handlePaymentDecision(p, 'rejected')}
                                   className="rounded-lg border border-rose-500/40 bg-rose-950/50 hover:bg-rose-900/60 px-2.5 py-1 text-[11px] font-semibold text-rose-200 cursor-pointer"
                                 >
-                                  Reject
+                                  {t.adminPanel.rejectBtn}
                                 </button>
                               </>
                             )}
@@ -1665,11 +1709,9 @@ export const AdminPanelPage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
               <div>
                 <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-                  Bank &amp; Wallet Accounts ({bankAccounts.length})
+                  {tf(t.adminPanel.bankAccountsTitle, { count: bankAccounts.length })}
                 </h3>
-                <p className="text-xs text-[#9C8B86]">
-                  Wave Money, KBZPay, AYA Pay, CB Pay နှင့် Custom Bank များ ထည့်သွင်း/ပိတ်/ဖွင့်နိုင်ပါသည်
-                </p>
+                <p className="text-xs text-[#9C8B86]">{t.adminPanel.bankSectionDesc}</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {BANK_PRESETS.map((preset) => (
@@ -1688,14 +1730,14 @@ export const AdminPanelPage: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Add Custom Bank</span>
+                  <span>{t.adminPanel.addCustomBankBtn}</span>
                 </button>
               </div>
             </div>
 
             {bankAccounts.length === 0 ? (
               <div className="py-10 text-center text-xs text-[#9C8B86]">
-                No banks configured yet. Use quick buttons above to add KBZPay, Wave Money, AYA Pay, CB Pay, or Custom Bank.
+                {t.billing.noBanksTitle}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1723,7 +1765,8 @@ export const AdminPanelPage: React.FC = () => {
                             {bank.bankName}
                           </p>
                           <p className="text-[11px] text-[#FDE68A] truncate">
-                            {bank.subscriptionLevel} · {bank.price.toLocaleString()} MMK
+                            {bank.subscriptionLevel} · {bank.price.toLocaleString()}{' '}
+                            {pricingConfig.currency || 'MMK'}
                           </p>
                         </div>
                       </div>
@@ -1738,7 +1781,7 @@ export const AdminPanelPage: React.FC = () => {
                         }`}
                       >
                         <Power className="w-3 h-3" />
-                        <span>{bank.isActive ? 'ON' : 'OFF'}</span>
+                        <span>{bank.isActive ? t.common.on : t.common.off}</span>
                       </button>
                     </div>
 
@@ -1755,7 +1798,7 @@ export const AdminPanelPage: React.FC = () => {
                         className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-[#FAF7F2] hover:bg-white/5 cursor-pointer"
                       >
                         <Edit3 className="w-3 h-3" />
-                        <span>Edit</span>
+                        <span>{t.common.edit}</span>
                       </button>
                       <button
                         type="button"
@@ -1763,7 +1806,7 @@ export const AdminPanelPage: React.FC = () => {
                         className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-950/30 cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />
-                        <span>Delete</span>
+                        <span>{t.common.delete}</span>
                       </button>
                     </div>
                   </div>
@@ -1780,12 +1823,14 @@ export const AdminPanelPage: React.FC = () => {
           <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-6 space-y-4">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#FDE68A]">
               <Tag className="w-4 h-4" />
-              <span>Login &amp; Billing Caption Settings</span>
+              <span>{t.adminPanel.pricingEditorTitle}</span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs text-[#C7B7B2] mb-1.5">Headline Title</label>
+                <label className="block text-xs text-[#C7B7B2] mb-1.5">
+                  {t.adminPanel.headlineLabel}
+                </label>
                 <input
                   type="text"
                   required
@@ -1795,7 +1840,9 @@ export const AdminPanelPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-xs text-[#C7B7B2] mb-1.5">Currency Label</label>
+                <label className="block text-xs text-[#C7B7B2] mb-1.5">
+                  {t.adminPanel.currencyLabel}
+                </label>
                 <input
                   type="text"
                   value={pricingDraft.currency || 'MMK'}
@@ -1806,7 +1853,9 @@ export const AdminPanelPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs text-[#C7B7B2] mb-1.5">Main Promotional Caption</label>
+              <label className="block text-xs text-[#C7B7B2] mb-1.5">
+                {t.adminPanel.captionLabel}
+              </label>
               <textarea
                 rows={3}
                 required
@@ -1817,7 +1866,9 @@ export const AdminPanelPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs text-[#C7B7B2] mb-1.5">Renewal / Contact Caption</label>
+              <label className="block text-xs text-[#C7B7B2] mb-1.5">
+                {t.adminPanel.contactTextLabel}
+              </label>
               <input
                 type="text"
                 value={pricingDraft.contactText || ''}
@@ -1831,7 +1882,9 @@ export const AdminPanelPage: React.FC = () => {
             <div className="flex items-center justify-between gap-4">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#FDE68A]">
                 <Clock className="w-4 h-4" />
-                <span>Subscription Levels &amp; Bot Quotas ({pricingDraft.plans.length}/6)</span>
+                <span>
+                  {tf(t.adminPanel.pricingPlansTitle, { count: pricingDraft.plans.length })}
+                </span>
               </div>
               <button
                 type="button"
@@ -1840,7 +1893,7 @@ export const AdminPanelPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4AF37]/40 text-xs text-[#FDE68A] hover:bg-[#D4AF37]/10 cursor-pointer disabled:opacity-40"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add Subscription Level</span>
+                <span>{t.adminPanel.addPlanBtn}</span>
               </button>
             </div>
 
@@ -1851,7 +1904,9 @@ export const AdminPanelPage: React.FC = () => {
                   className="rounded-xl border border-white/10 bg-[#0B0608] p-4 space-y-3"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-[#9C8B86]">Level #{idx + 1}</span>
+                    <span className="text-[11px] text-[#9C8B86]">
+                      {tf(t.adminPanel.planLevelNum, { num: idx + 1 })}
+                    </span>
                     <button
                       type="button"
                       onClick={() => removePlan(idx)}
@@ -1862,7 +1917,9 @@ export const AdminPanelPage: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] text-[#C7B7B2] mb-1">Level Name</label>
+                    <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                      {t.adminPanel.levelNameField}
+                    </label>
                     <input
                       type="text"
                       value={plan.name}
@@ -1873,7 +1930,9 @@ export const AdminPanelPage: React.FC = () => {
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-[11px] text-[#C7B7B2] mb-1">Price Text</label>
+                      <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                        {t.adminPanel.priceTextField}
+                      </label>
                       <input
                         type="text"
                         value={plan.priceText}
@@ -1882,7 +1941,9 @@ export const AdminPanelPage: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-[#C7B7B2] mb-1">Duration (Days)</label>
+                      <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                        {t.adminPanel.durationDaysField}
+                      </label>
                       <input
                         type="number"
                         min={1}
@@ -1899,7 +1960,7 @@ export const AdminPanelPage: React.FC = () => {
                   <div className="grid grid-cols-3 gap-2">
                     <div>
                       <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                        Max Viber
+                        {t.adminPanel.maxViberLabel}
                       </label>
                       <input
                         type="number"
@@ -1914,7 +1975,7 @@ export const AdminPanelPage: React.FC = () => {
                     </div>
                     <div>
                       <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                        Max TG
+                        {t.adminPanel.maxTgLabel}
                       </label>
                       <input
                         type="number"
@@ -1929,7 +1990,7 @@ export const AdminPanelPage: React.FC = () => {
                     </div>
                     <div>
                       <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                        Max FB Pages
+                        {t.adminPanel.maxFbLabel}
                       </label>
                       <input
                         type="number"
@@ -1945,7 +2006,9 @@ export const AdminPanelPage: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] text-[#C7B7B2] mb-1">Badge Label</label>
+                    <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                      {t.adminPanel.badgeLabelField}
+                    </label>
                     <input
                       type="text"
                       value={plan.badge || ''}
@@ -1955,7 +2018,9 @@ export const AdminPanelPage: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] text-[#C7B7B2] mb-1">Features</label>
+                    <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                      {t.adminPanel.featuresField}
+                    </label>
                     <textarea
                       rows={2}
                       value={plan.features}
@@ -1974,7 +2039,7 @@ export const AdminPanelPage: React.FC = () => {
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#991B1B] to-[#D97706] text-xs font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-60"
               >
                 <Save className="w-4 h-4" />
-                <span>Save Subscription Plans</span>
+                <span>{t.adminPanel.savePricingBtn}</span>
               </button>
             </div>
           </div>
@@ -1987,11 +2052,9 @@ export const AdminPanelPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
             <div>
               <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-                Admin Support Contact Management ({adminContacts.length})
+                {t.adminPanel.contactsEditorTitle} ({adminContacts.length})
               </h3>
-              <p className="text-xs text-[#9C8B86]">
-                Viber, Telegram, Phone နှင့် Description များ ထည့်သွင်းစီမံပါ (ON ထားသော Contact များသာ User ဘက်တွင် ပြသပါမည်)
-              </p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.contactsDesc}</p>
             </div>
             <button
               type="button"
@@ -1999,13 +2062,13 @@ export const AdminPanelPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-3.5 py-2 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Add Contact</span>
+              <span>{t.adminPanel.addContactBtn}</span>
             </button>
           </div>
 
           {adminContacts.length === 0 ? (
             <div className="py-10 text-center text-xs text-[#9C8B86]">
-              No support contacts created yet. Click Add Contact to publish Viber, Telegram, or Phone support links.
+              {t.adminPanel.noContactsYet}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -2031,7 +2094,7 @@ export const AdminPanelPage: React.FC = () => {
                       }`}
                     >
                       <Power className="w-3 h-3" />
-                      <span>{c.isActive ? 'ON' : 'OFF'}</span>
+                      <span>{c.isActive ? t.common.on : t.common.off}</span>
                     </button>
                   </div>
 
@@ -2045,7 +2108,7 @@ export const AdminPanelPage: React.FC = () => {
                       className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-[#FAF7F2] hover:bg-white/5 cursor-pointer"
                     >
                       <Edit3 className="w-3 h-3" />
-                      <span>Edit</span>
+                      <span>{t.common.edit}</span>
                     </button>
                     <button
                       type="button"
@@ -2053,7 +2116,7 @@ export const AdminPanelPage: React.FC = () => {
                       className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-950/30 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" />
-                      <span>Delete</span>
+                      <span>{t.common.delete}</span>
                     </button>
                   </div>
                 </div>
@@ -2069,11 +2132,9 @@ export const AdminPanelPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
             <div>
               <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-                Bot Technical Connection Health ({adminTechnicalBots.length})
+                {t.adminPanel.botHealthTitle} ({adminTechnicalBots.length})
               </h3>
-              <p className="text-xs text-[#9C8B86]">
-                Viber, Telegram နှင့် Facebook Page Technical Status များကိုသာ စစ်ဆေးပါသည် (Customer Data များ လုံးဝမပါဝင်ပါ)
-              </p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.botHealthDesc}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0608] border border-white/10">
@@ -2082,13 +2143,19 @@ export const AdminPanelPage: React.FC = () => {
                     key={plat}
                     type="button"
                     onClick={() => setBotPlatformFilter(plat)}
-                    className={`px-2.5 py-1 rounded text-[11px] font-medium capitalize cursor-pointer ${
+                    className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
                       botPlatformFilter === plat
                         ? 'bg-[#991B1B] text-white'
                         : 'text-[#C7B7B2] hover:text-white'
                     }`}
                   >
-                    {plat}
+                    {plat === 'all'
+                      ? t.common.all
+                      : plat === 'viber'
+                      ? t.common.viber
+                      : plat === 'telegram'
+                      ? t.common.telegram
+                      : t.common.facebook}
                   </button>
                 ))}
               </div>
@@ -2099,31 +2166,29 @@ export const AdminPanelPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-3.5 py-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                <span>Check All Connections</span>
+                <span>{t.adminPanel.checkAllBtn}</span>
               </button>
             </div>
           </div>
 
           {filteredTechnicalBots.length === 0 ? (
-            <p className="py-10 text-center text-xs text-[#9C8B86]">
-              No registered bots available to inspect.
-            </p>
+            <p className="py-10 text-center text-xs text-[#9C8B86]">{t.bots.noBotsTitle}</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-white/10 text-[#9C8B86]">
-                    <th className="py-2.5 pr-4 font-medium">Bot &amp; Owner</th>
-                    <th className="py-2.5 pr-4 font-medium">Platform &amp; Masked Token</th>
-                    <th className="py-2.5 pr-4 font-medium">Technical Status</th>
-                    <th className="py-2.5 pr-4 font-medium">Last Checked</th>
-                    <th className="py-2.5 pr-4 font-medium">Error Details</th>
-                    <th className="py-2.5 font-medium text-right">Action</th>
+                    <th className="py-2.5 pr-4 font-medium">{t.adminPanel.botOwnerCol}</th>
+                    <th className="py-2.5 pr-4 font-medium">{t.adminPanel.platformTokenCol}</th>
+                    <th className="py-2.5 pr-4 font-medium">{t.adminPanel.techStatusCol}</th>
+                    <th className="py-2.5 pr-4 font-medium">{t.adminPanel.lastCheckedCol}</th>
+                    <th className="py-2.5 pr-4 font-medium">{t.adminPanel.errorDetailsCol}</th>
+                    <th className="py-2.5 font-medium text-right">{t.adminPanel.actionsCol}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/10">
                   {filteredTechnicalBots.map((bot) => {
-                    const meta = healthBadgeMeta(bot.healthStatus || bot.status);
+                    const meta = healthBadgeMeta(bot.healthStatus || bot.status, t.common);
                     const checking = botCheckingId === bot.id;
                     return (
                       <tr key={bot.id} className="hover:bg-white/[0.02]">
@@ -2150,16 +2215,16 @@ export const AdminPanelPage: React.FC = () => {
                         </td>
                         <td className="py-3 pr-4 font-mono text-[11px] text-[#C7B7B2] tabular-nums whitespace-nowrap">
                           {bot.lastCheckedAt
-                            ? new Date(bot.lastCheckedAt).toLocaleString([], {
+                            ? new Date(bot.lastCheckedAt).toLocaleString(locale, {
                                 month: 'short',
                                 day: 'numeric',
                                 hour: '2-digit',
                                 minute: '2-digit',
                               })
-                            : 'Not Checked'}
+                            : t.adminPanel.notCheckedBadge}
                         </td>
                         <td className="py-3 pr-4 text-[11px] text-rose-200 max-w-[260px]">
-                          {bot.healthErrorDetails || bot.lastError || '—'}
+                          {bot.healthErrorDetails || bot.lastError || t.common.na}
                         </td>
                         <td className="py-3 text-right">
                           <button
@@ -2169,7 +2234,7 @@ export const AdminPanelPage: React.FC = () => {
                             className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#0B0608] px-3 py-1.5 text-[11px] font-semibold text-[#FDE68A] hover:border-[#D4AF37] cursor-pointer disabled:opacity-50 whitespace-nowrap"
                           >
                             <RefreshCw className={`w-3 h-3 ${checking ? 'animate-spin' : ''}`} />
-                            <span>Check Connection</span>
+                            <span>{t.adminPanel.checkConnBtn}</span>
                           </button>
                         </td>
                       </tr>
@@ -2188,9 +2253,7 @@ export const AdminPanelPage: React.FC = () => {
           <div className="rounded-2xl border border-[#D4AF37]/30 bg-[#1B0D12] px-5 py-4 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2.5 text-[#FDE68A]">
               <KeyRound className="w-4 h-4 shrink-0" />
-              <span>
-                Token Vault Security: All API keys and Bot Tokens are encrypted with AES-256-GCM at rest and strictly masked (`****`) in every response and UI table.
-              </span>
+              <span>{t.adminPanel.tokenVaultBanner}</span>
             </div>
             <button
               type="button"
@@ -2198,7 +2261,7 @@ export const AdminPanelPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#0B0608] px-3 py-1.5 text-[11px] font-semibold text-[#FDE68A] cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Refresh Logs</span>
+              <span>{t.adminPanel.refreshLogsBtn}</span>
             </button>
           </div>
 
@@ -2214,7 +2277,7 @@ export const AdminPanelPage: React.FC = () => {
                       : 'text-[#C7B7B2] hover:text-white'
                   }`}
                 >
-                  Security Events ({securityEvents.length})
+                  {tf(t.adminPanel.subTabEvents, { count: securityEvents.length })}
                 </button>
                 <button
                   type="button"
@@ -2225,7 +2288,7 @@ export const AdminPanelPage: React.FC = () => {
                       : 'text-[#C7B7B2] hover:text-white'
                   }`}
                 >
-                  Active Sessions ({userSessions.length})
+                  {tf(t.adminPanel.subTabSessions, { count: userSessions.length })}
                 </button>
                 <button
                   type="button"
@@ -2236,7 +2299,7 @@ export const AdminPanelPage: React.FC = () => {
                       : 'text-[#C7B7B2] hover:text-white'
                   }`}
                 >
-                  Admin Audit Logs ({adminAuditLogs.length})
+                  {tf(t.adminPanel.subTabAudit, { count: adminAuditLogs.length })}
                 </button>
               </div>
 
@@ -2249,20 +2312,20 @@ export const AdminPanelPage: React.FC = () => {
                     }
                     className="rounded-lg border border-white/15 bg-[#0B0608] px-3 py-1.5 text-xs text-white"
                   >
-                    <option value="all">All Event Types</option>
-                    <option value="login_success">Login Success</option>
-                    <option value="login_failed">Failed Logins</option>
-                    <option value="suspicious_activity">Suspicious Activity</option>
-                    <option value="unauthorized_access">Unauthorized Access</option>
-                    <option value="api_error">API Errors</option>
-                    <option value="session_revoked">Session Revoked</option>
-                    <option value="maintenance_blocked">Maintenance Blocks</option>
+                    <option value="all">{t.adminPanel.allEventTypes}</option>
+                    <option value="login_success">login_success</option>
+                    <option value="login_failed">login_failed</option>
+                    <option value="suspicious_activity">suspicious_activity</option>
+                    <option value="unauthorized_access">unauthorized_access</option>
+                    <option value="api_error">api_error</option>
+                    <option value="session_revoked">session_revoked</option>
+                    <option value="maintenance_blocked">maintenance_blocked</option>
                   </select>
                   <input
                     type="text"
                     value={securitySearch}
                     onChange={(e) => setSecuritySearch(e.target.value)}
-                    placeholder="Filter email / IP / route..."
+                    placeholder={t.adminPanel.filterEventsPlaceholder}
                     className="rounded-lg border border-white/15 bg-[#0B0608] px-3 py-1.5 text-xs text-white"
                   />
                 </div>
@@ -2273,24 +2336,24 @@ export const AdminPanelPage: React.FC = () => {
               <div className="overflow-x-auto">
                 {filteredSecurityEvents.length === 0 ? (
                   <p className="py-8 text-center text-xs text-[#9C8B86]">
-                    No matching security telemetry events found.
+                    {t.adminPanel.noSecurityEvents}
                   </p>
                 ) : (
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-white/10 text-[#9C8B86]">
-                        <th className="py-2 pr-4 font-medium">Timestamp</th>
-                        <th className="py-2 pr-4 font-medium">Type</th>
-                        <th className="py-2 pr-4 font-medium">Actor / IP</th>
-                        <th className="py-2 pr-4 font-medium">Message &amp; Route</th>
-                        <th className="py-2 font-medium text-right">Severity</th>
+                        <th className="py-2 pr-4 font-medium">{t.adminPanel.timestampCol}</th>
+                        <th className="py-2 pr-4 font-medium">{t.adminPanel.typeCol}</th>
+                        <th className="py-2 pr-4 font-medium">{t.adminPanel.actorIpCol}</th>
+                        <th className="py-2 pr-4 font-medium">{t.adminPanel.messageRouteCol}</th>
+                        <th className="py-2 font-medium text-right">{t.adminPanel.severityCol}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/10">
                       {filteredSecurityEvents.map((evt) => (
                         <tr key={evt.id}>
                           <td className="py-2.5 pr-4 font-mono text-[11px] text-[#C7B7B2] tabular-nums whitespace-nowrap">
-                            {new Date(evt.createdAtIso).toLocaleString([], {
+                            {new Date(evt.createdAtIso).toLocaleString(locale, {
                               month: 'short',
                               day: 'numeric',
                               hour: '2-digit',
@@ -2301,9 +2364,9 @@ export const AdminPanelPage: React.FC = () => {
                             {evt.type}
                           </td>
                           <td className="py-2.5 pr-4">
-                            <p className="text-[#FAF7F2]">{evt.email || 'Anonymous'}</p>
+                            <p className="text-[#FAF7F2]">{evt.email || t.common.na}</p>
                             <p className="font-mono text-[10px] text-[#9C8B86]">
-                              {evt.ipAddress || '—'}
+                              {evt.ipAddress || t.common.na}
                             </p>
                           </td>
                           <td className="py-2.5 pr-4">
@@ -2337,17 +2400,17 @@ export const AdminPanelPage: React.FC = () => {
               <div className="overflow-x-auto">
                 {userSessions.length === 0 ? (
                   <p className="py-8 text-center text-xs text-[#9C8B86]">
-                    No active user sessions recorded yet.
+                    {t.adminPanel.noSecurityEvents}
                   </p>
                 ) : (
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-white/10 text-[#9C8B86]">
-                        <th className="py-2 pr-4 font-medium">Account</th>
-                        <th className="py-2 pr-4 font-medium">IP &amp; Client</th>
-                        <th className="py-2 pr-4 font-medium">Last Seen</th>
-                        <th className="py-2 pr-4 font-medium">State</th>
-                        <th className="py-2 font-medium text-right">Action</th>
+                        <th className="py-2 pr-4 font-medium">{t.adminPanel.userCol}</th>
+                        <th className="py-2 pr-4 font-medium">{t.adminPanel.clientIpCol}</th>
+                        <th className="py-2 pr-4 font-medium">{t.adminPanel.lastSeenCol}</th>
+                        <th className="py-2 pr-4 font-medium">{t.adminPanel.stateCol}</th>
+                        <th className="py-2 font-medium text-right">{t.adminPanel.actionsCol}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/10">
@@ -2364,14 +2427,14 @@ export const AdminPanelPage: React.FC = () => {
                             </td>
                             <td className="py-3 pr-4">
                               <p className="font-mono text-[11px] text-[#FDE68A]">
-                                {sess.ipAddress || 'unknown'}
+                                {sess.ipAddress || t.common.na}
                               </p>
                               <p className="text-[10px] text-[#9C8B86] max-w-[260px] truncate">
-                                {sess.userAgent || 'Browser'}
+                                {sess.userAgent || t.common.na}
                               </p>
                             </td>
                             <td className="py-3 pr-4 font-mono text-[11px] text-[#C7B7B2] tabular-nums whitespace-nowrap">
-                              {new Date(sess.lastSeenAt).toLocaleString([], {
+                              {new Date(sess.lastSeenAt).toLocaleString(locale, {
                                 month: 'short',
                                 day: 'numeric',
                                 hour: '2-digit',
@@ -2380,9 +2443,13 @@ export const AdminPanelPage: React.FC = () => {
                             </td>
                             <td className="py-3 pr-4">
                               {sess.isRevoked ? (
-                                <span className="text-rose-300 font-semibold">Revoked</span>
+                                <span className="text-rose-300 font-semibold">
+                                  {t.adminPanel.revokedBadge}
+                                </span>
                               ) : (
-                                <span className="text-emerald-300 font-semibold">Active</span>
+                                <span className="text-emerald-300 font-semibold">
+                                  {t.common.active}
+                                </span>
                               )}
                             </td>
                             <td className="py-3 text-right">
@@ -2396,11 +2463,13 @@ export const AdminPanelPage: React.FC = () => {
                                   className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-900/60 cursor-pointer whitespace-nowrap"
                                 >
                                   <LogOut className="w-3 h-3" />
-                                  <span>Terminate Session</span>
+                                  <span>{t.adminPanel.terminateSessionBtn}</span>
                                 </button>
                               ) : (
                                 <span className="text-[11px] text-[#7D6C67]">
-                                  {isSelfSuper ? 'Protected Admin' : 'Closed'}
+                                  {isSelfSuper
+                                    ? t.adminPanel.protectedAdminBadge
+                                    : t.adminPanel.closedBadge}
                                 </span>
                               )}
                             </td>
@@ -2417,23 +2486,23 @@ export const AdminPanelPage: React.FC = () => {
               <div className="overflow-x-auto">
                 {adminAuditLogs.length === 0 ? (
                   <p className="py-8 text-center text-xs text-[#9C8B86]">
-                    No admin audit trail entries recorded yet.
+                    {t.adminPanel.noSecurityEvents}
                   </p>
                 ) : (
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-white/10 text-[#9C8B86]">
-                        <th className="py-2 pr-4 font-medium">Time</th>
-                        <th className="py-2 pr-4 font-medium">Admin Actor</th>
-                        <th className="py-2 pr-4 font-medium">Action</th>
-                        <th className="py-2 font-medium">Summary</th>
+                        <th className="py-2 pr-4 font-medium">{t.adminPanel.timestampCol}</th>
+                        <th className="py-2 pr-4 font-medium">{t.adminPanel.adminActorCol}</th>
+                        <th className="py-2 pr-4 font-medium">{t.adminPanel.actionsCol}</th>
+                        <th className="py-2 font-medium">{t.adminPanel.summaryCol}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/10">
                       {adminAuditLogs.map((log) => (
                         <tr key={log.id}>
                           <td className="py-2.5 pr-4 font-mono text-[11px] text-[#C7B7B2] tabular-nums whitespace-nowrap">
-                            {new Date(log.createdAtIso).toLocaleString([], {
+                            {new Date(log.createdAtIso).toLocaleString(locale, {
                               month: 'short',
                               day: 'numeric',
                               hour: '2-digit',
@@ -2480,11 +2549,10 @@ export const AdminPanelPage: React.FC = () => {
                 />
                 <div>
                   <p className="text-sm font-semibold text-[#FAF7F2]">
-                    Website Maintenance Mode: {maintDraft.enabled ? 'ON' : 'OFF'}
+                    {t.adminPanel.maintEnableToggle}:{' '}
+                    {maintDraft.enabled ? t.common.on : t.common.off}
                   </p>
-                  <p className="text-[11px] text-[#9C8B86]">
-                    ON လုပ်ပါက User Website နှင့် User API များ ပိတ်သွားပြီး Admin Dashboard ပုံမှန်အလုပ်လုပ်မည်
-                  </p>
+                  <p className="text-[11px] text-[#9C8B86]">{t.adminPanel.maintToggleHint}</p>
                 </div>
               </div>
 
@@ -2499,13 +2567,19 @@ export const AdminPanelPage: React.FC = () => {
                 }`}
               >
                 <Power className="w-3.5 h-3.5" />
-                <span>{maintDraft.enabled ? 'Turn OFF Now' : 'Turn ON Now'}</span>
+                <span>
+                  {maintDraft.enabled
+                    ? t.adminPanel.turnOffNowBtn
+                    : t.adminPanel.turnOnNowBtn}
+                </span>
               </button>
             </div>
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs text-[#C7B7B2] mb-1">Main Caption</label>
+                <label className="block text-xs text-[#C7B7B2] mb-1">
+                  {t.adminPanel.maintCaptionField}
+                </label>
                 <input
                   type="text"
                   required
@@ -2518,7 +2592,9 @@ export const AdminPanelPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs text-[#C7B7B2] mb-1">Subtitle</label>
+                <label className="block text-xs text-[#C7B7B2] mb-1">
+                  {t.adminPanel.maintSubtitleField}
+                </label>
                 <input
                   type="text"
                   value={maintDraft.subtitle}
@@ -2530,7 +2606,9 @@ export const AdminPanelPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs text-[#C7B7B2] mb-1">Description</label>
+                <label className="block text-xs text-[#C7B7B2] mb-1">
+                  {t.adminPanel.maintDescField}
+                </label>
                 <textarea
                   rows={3}
                   value={maintDraft.description}
@@ -2545,12 +2623,16 @@ export const AdminPanelPage: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="rounded-xl border border-white/10 bg-[#0B0608] p-3 space-y-2">
                   <label className="block text-[11px] text-[#C7B7B2]">
-                    Maintenance Logo / Image
+                    {t.adminPanel.maintLogoField}
                   </label>
                   <div className="flex items-center gap-2">
                     <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-2.5 py-1.5 text-[11px] text-[#FDE68A] cursor-pointer">
                       <Upload className="w-3 h-3" />
-                      <span>{maintUploading === 'logo' ? 'Uploading...' : 'Upload Logo'}</span>
+                      <span>
+                        {maintUploading === 'logo'
+                          ? t.common.uploading
+                          : t.adminPanel.maintLogoUpload}
+                      </span>
                       <input
                         type="file"
                         accept="image/png,image/jpeg,image/webp,image/gif"
@@ -2564,7 +2646,7 @@ export const AdminPanelPage: React.FC = () => {
                         onClick={() => setMaintDraft((p) => ({ ...p, logoUrl: '' }))}
                         className="text-[11px] text-rose-300 hover:underline cursor-pointer"
                       >
-                        Clear
+                        {t.common.clear}
                       </button>
                     )}
                   </div>
@@ -2572,12 +2654,16 @@ export const AdminPanelPage: React.FC = () => {
 
                 <div className="rounded-xl border border-white/10 bg-[#0B0608] p-3 space-y-2">
                   <label className="block text-[11px] text-[#C7B7B2]">
-                    Background Image (Optional)
+                    {t.adminPanel.maintBgField}
                   </label>
                   <div className="flex items-center gap-2">
                     <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-2.5 py-1.5 text-[11px] text-[#FDE68A] cursor-pointer">
                       <Upload className="w-3 h-3" />
-                      <span>{maintUploading === 'bg' ? 'Uploading...' : 'Upload BG'}</span>
+                      <span>
+                        {maintUploading === 'bg'
+                          ? t.common.uploading
+                          : t.adminPanel.maintUploadBgBtn}
+                      </span>
                       <input
                         type="file"
                         accept="image/png,image/jpeg,image/webp,image/gif"
@@ -2593,7 +2679,7 @@ export const AdminPanelPage: React.FC = () => {
                         }
                         className="text-[11px] text-rose-300 hover:underline cursor-pointer"
                       >
-                        Clear
+                        {t.common.clear}
                       </button>
                     )}
                   </div>
@@ -2604,7 +2690,7 @@ export const AdminPanelPage: React.FC = () => {
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                    Background Color
+                    {t.adminPanel.maintBgColorField}
                   </label>
                   <input
                     type="color"
@@ -2616,7 +2702,9 @@ export const AdminPanelPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#C7B7B2] mb-1">Text Color</label>
+                  <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                    {t.adminPanel.maintTextColorField}
+                  </label>
                   <input
                     type="color"
                     value={maintDraft.textColor || '#FAF7F2'}
@@ -2627,7 +2715,9 @@ export const AdminPanelPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#C7B7B2] mb-1">Button Color</label>
+                  <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                    {t.adminPanel.maintBtnColorField}
+                  </label>
                   <input
                     type="color"
                     value={maintDraft.buttonColor || '#D97706'}
@@ -2642,7 +2732,9 @@ export const AdminPanelPage: React.FC = () => {
               {/* CTA Button */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-[11px] text-[#C7B7B2] mb-1">Button Action</label>
+                  <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                    {t.adminPanel.maintBtnActionField}
+                  </label>
                   <select
                     value={maintDraft.buttonAction}
                     onChange={(e) =>
@@ -2653,15 +2745,17 @@ export const AdminPanelPage: React.FC = () => {
                     }
                     className="w-full rounded-lg border border-white/15 bg-[#0B0608] px-2.5 py-2 text-xs text-white"
                   >
-                    <option value="reload">Refresh Page</option>
-                    <option value="link">Open Custom Link</option>
-                    <option value="contact_telegram">Open Telegram</option>
-                    <option value="contact_viber">Open Viber</option>
-                    <option value="none">Hide Button</option>
+                    <option value="reload">{t.adminPanel.maintActionReload}</option>
+                    <option value="link">{t.adminPanel.maintActionLink}</option>
+                    <option value="contact_telegram">{t.adminPanel.maintActionTelegram}</option>
+                    <option value="contact_viber">{t.adminPanel.maintActionViber}</option>
+                    <option value="none">{t.adminPanel.maintActionNone}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#C7B7B2] mb-1">Button Text</label>
+                  <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                    {t.adminPanel.maintBtnTextField}
+                  </label>
                   <input
                     type="text"
                     value={maintDraft.buttonText}
@@ -2672,7 +2766,9 @@ export const AdminPanelPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[#C7B7B2] mb-1">Button Link</label>
+                  <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                    {t.adminPanel.maintBtnLinkField}
+                  </label>
                   <input
                     type="text"
                     value={maintDraft.buttonLink || ''}
@@ -2689,7 +2785,7 @@ export const AdminPanelPage: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                    Viber Contact (Optional)
+                    {t.adminPanel.maintViberContactField}
                   </label>
                   <input
                     type="text"
@@ -2703,7 +2799,7 @@ export const AdminPanelPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                    Telegram Contact (Optional)
+                    {t.adminPanel.maintTgContactField}
                   </label>
                   <input
                     type="text"
@@ -2717,7 +2813,7 @@ export const AdminPanelPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                    Maintenance Start Time
+                    {t.adminPanel.maintStartTimeField}
                   </label>
                   <input
                     type="datetime-local"
@@ -2730,7 +2826,7 @@ export const AdminPanelPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                    Expected Completion Time
+                    {t.adminPanel.maintEndTimeField}
                   </label>
                   <input
                     type="datetime-local"
@@ -2750,15 +2846,17 @@ export const AdminPanelPage: React.FC = () => {
               className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-[#991B1B] to-[#D97706] text-xs font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-60"
             >
               <Save className="w-4 h-4" />
-              <span>Save &amp; Publish Maintenance Page</span>
+              <span>{t.adminPanel.maintPublishBtn}</span>
             </button>
           </form>
 
           {/* Live Preview */}
           <div className="xl:col-span-6 space-y-2">
             <div className="flex items-center justify-between text-xs text-[#FDE68A] px-1">
-              <span className="font-semibold">Live Maintenance Page Preview</span>
-              <span className="text-[11px] text-[#9C8B86]">Updates as you type</span>
+              <span className="font-semibold">{t.adminPanel.maintPreviewTitle}</span>
+              <span className="text-[11px] text-[#9C8B86]">
+                {t.adminPanel.maintUpdatesLiveHint}
+              </span>
             </div>
             <MaintenanceView config={maintDraft} previewMode />
           </div>
@@ -2773,7 +2871,7 @@ export const AdminPanelPage: React.FC = () => {
             <div className="space-y-1 max-w-2xl">
               <div className="flex items-center gap-2">
                 <span className="text-sm font-semibold text-[#FAF7F2]">
-                  Telegram Owner Notification Master Control
+                  {t.adminPanel.tgMasterTitle}
                 </span>
                 <span
                   className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${
@@ -2783,14 +2881,12 @@ export const AdminPanelPage: React.FC = () => {
                   }`}
                 >
                   {adminTelegramNotifications?.globalEnabled !== false
-                    ? 'Active Globally'
-                    : 'Paused Globally'}
+                    ? t.adminPanel.globalStatusAllowed
+                    : t.adminPanel.globalStatusPaused}
                 </span>
               </div>
               <p className="text-xs text-[#9C8B86] leading-relaxed">
-                Telegram Owner ထံ စာရောက်သည့် Function ကို တစ်ကမ္ဘာလုံး အတိုင်းအတာဖြင့် ခွင့်ပြု /
-                ပိတ်ထားနိုင်သည် — ဘယ် User တွေ သုံးနေလဲ ကြည့်နိုင်ပြီး User တစ်ဦးချင်းစီကိုလည်း ခွင့်ပြုမယ် /
-                ပိတ်မယ် ထိန်းချုပ်နိုင်ပါသည်။ (Customer စာသားနှင့် Privacy Data များ လုံးဝမပါဝင်ပါ)
+                {t.adminPanel.tgAlertsControlDesc}
               </p>
             </div>
 
@@ -2806,7 +2902,7 @@ export const AdminPanelPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#0B0608] px-3.5 py-2 text-xs font-medium text-[#C7B7B2] hover:text-white cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                <span>Refresh</span>
+                <span>{t.adminPanel.refreshBtn}</span>
               </button>
 
               <button
@@ -2821,8 +2917,8 @@ export const AdminPanelPage: React.FC = () => {
                     setFeedback({
                       type: 'ok',
                       text: next
-                        ? 'Telegram Owner Notification enabled globally for allowed users.'
-                        : 'Telegram Owner Notification paused globally across all users.',
+                        ? t.adminPanel.globalStatusAllowed
+                        : t.adminPanel.globalStatusPaused,
                     });
                   } catch (err) {
                     setFeedback({
@@ -2830,7 +2926,7 @@ export const AdminPanelPage: React.FC = () => {
                       text:
                         err instanceof Error
                           ? err.message
-                          : 'Failed to update global Telegram Owner Notification setting.',
+                          : t.common.error,
                     });
                   } finally {
                     setBusy(false);
@@ -2845,8 +2941,8 @@ export const AdminPanelPage: React.FC = () => {
                 <Power className="w-3.5 h-3.5" />
                 <span>
                   {adminTelegramNotifications?.globalEnabled !== false
-                    ? 'Pause Globally (ပိတ်မယ်)'
-                    : 'Allow Globally (ခွင့်ပြုမယ်)'}
+                    ? t.adminPanel.pauseGloballyBtn
+                    : t.adminPanel.allowGloballyBtn}
                 </span>
               </button>
             </div>
@@ -2855,25 +2951,25 @@ export const AdminPanelPage: React.FC = () => {
           {/* Summary KPI Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-2xl border border-white/10 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Total Users</p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.totalUsers}</p>
               <p className="font-display text-2xl font-bold text-[#FAF7F2] tabular-nums">
                 {adminTelegramNotifications?.summary.totalUsers ?? 0}
               </p>
             </div>
             <div className="rounded-2xl border border-emerald-500/25 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Actively Using (ON)</p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.tgActivelyUsing}</p>
               <p className="font-display text-2xl font-bold text-emerald-400 tabular-nums">
                 {adminTelegramNotifications?.summary.activelyUsing ?? 0}
               </p>
             </div>
             <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Linked Telegram Accounts</p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.tgLinkedAccounts}</p>
               <p className="font-display text-2xl font-bold text-[#FDE68A] tabular-nums">
                 {adminTelegramNotifications?.summary.linkedCount ?? 0}
               </p>
             </div>
             <div className="rounded-2xl border border-rose-500/25 bg-[#140A0D] p-4 space-y-1">
-              <p className="text-xs text-[#9C8B86]">Blocked by Admin</p>
+              <p className="text-xs text-[#9C8B86]">{t.adminPanel.tgBlockedByAdmin}</p>
               <p className="font-display text-2xl font-bold text-rose-400 tabular-nums">
                 {adminTelegramNotifications?.summary.blockedCount ?? 0}
               </p>
@@ -2886,10 +2982,10 @@ export const AdminPanelPage: React.FC = () => {
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
-                    { id: 'all', label: 'All Users' },
-                    { id: 'using', label: 'Actively Using' },
-                    { id: 'linked', label: 'Linked' },
-                    { id: 'blocked', label: 'Blocked by Admin' },
+                    { id: 'all', label: t.adminPanel.tgFilterAll },
+                    { id: 'using', label: t.adminPanel.tgFilterUsing },
+                    { id: 'linked', label: t.adminPanel.tgFilterLinked },
+                    { id: 'blocked', label: t.adminPanel.tgFilterBlocked },
                   ] as const
                 ).map((f) => (
                   <button
@@ -2913,7 +3009,7 @@ export const AdminPanelPage: React.FC = () => {
                   type="text"
                   value={tgNotifySearch}
                   onChange={(e) => setTgNotifySearch(e.target.value)}
-                  placeholder="Search email, Chat ID, @handle..."
+                  placeholder={t.adminPanel.tgSearchPlaceholder}
                   className="w-full rounded-xl border border-white/15 bg-[#0B0608] pl-9 pr-3 py-2 text-xs text-white placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
                 />
               </div>
@@ -2921,7 +3017,7 @@ export const AdminPanelPage: React.FC = () => {
 
             {filteredTgNotifyUsers.length === 0 ? (
               <p className="text-xs text-[#9C8B86] py-8 text-center">
-                No matching users found for Telegram Owner Notification status.
+                {t.adminPanel.noUsersMatch}
               </p>
             ) : (
               <div className="divide-y divide-white/10">
@@ -2940,52 +3036,54 @@ export const AdminPanelPage: React.FC = () => {
                         )}
                         {u.isUsing ? (
                           <span className="rounded border border-emerald-500/40 bg-emerald-950/50 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                            Using Now (ON)
+                            {t.adminPanel.usingNowBadge}
                           </span>
                         ) : u.isLinked ? (
                           <span className="rounded border border-amber-500/40 bg-amber-950/50 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
-                            Linked (OFF)
+                            {t.adminPanel.linkedOffBadge}
                           </span>
                         ) : (
                           <span className="rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-[#9C8B86]">
-                            Not Linked
+                            {t.adminPanel.notLinkedBadge}
                           </span>
                         )}
                         {!u.allowedByAdmin && (
                           <span className="rounded border border-rose-500/40 bg-rose-950/60 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
-                            Disabled by Admin
+                            {t.adminPanel.blockedByAdminBadge}
                           </span>
                         )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#9C8B86]">
                         <span>
-                          Target:{' '}
+                          {t.adminPanel.tgTargetPrefix}{' '}
                           <span className="font-mono text-[#E5D5CF]">
-                            {u.telegramChatId || '—'}
+                            {u.telegramChatId || t.common.na}
                           </span>
                           {u.telegramUsername ? ` (${u.telegramUsername})` : ''}
                         </span>
                         <span>
-                          Delivery Bot:{' '}
+                          {t.adminPanel.tgDeliveryBotPrefix}{' '}
                           <span className="text-[#FDE68A]">
-                            {u.deliveryBotName || 'Auto / None'}
+                            {u.deliveryBotName || t.adminPanel.tgAutoNone}
                           </span>
                         </span>
                         <span className="tabular-nums">
-                          Connected TG Bots: <strong className="text-[#FAF7F2]">{u.connectedTelegramBots}</strong>
+                          {t.adminPanel.tgConnectedBotsPrefix}{' '}
+                          <strong className="text-[#FAF7F2]">{u.connectedTelegramBots}</strong>
                         </span>
                         <span className="tabular-nums">
-                          Sent Alerts: <strong className="text-[#FAF7F2]">{u.sentCount}</strong>
+                          {t.adminPanel.tgSentAlertsPrefix}{' '}
+                          <strong className="text-[#FAF7F2]">{u.sentCount}</strong>
                           {u.lastSentAt
-                            ? ` · Last: ${new Date(u.lastSentAt).toLocaleString()}`
+                            ? ` · ${new Date(u.lastSentAt).toLocaleString(locale)}`
                             : ''}
                         </span>
                       </div>
 
                       {u.lastError && (
                         <p className="text-[11px] text-rose-300 truncate">
-                          Last Delivery Error: {u.lastError}
+                          {t.adminPanel.tgLastErrPrefix} {u.lastError}
                         </p>
                       )}
                     </div>
@@ -3002,9 +3100,7 @@ export const AdminPanelPage: React.FC = () => {
                             await setUserTelegramNotifyAllowed(u.uid, nextAllowed);
                             setFeedback({
                               type: 'ok',
-                              text: nextAllowed
-                                ? `Allowed Telegram Owner Notification for ${u.email}.`
-                                : `Disabled Telegram Owner Notification for ${u.email}.`,
+                              text: `${nextAllowed ? t.adminPanel.allowUserBtn : t.adminPanel.disableUserBtn}: ${u.email}`,
                             });
                           } catch (err) {
                             setFeedback({
@@ -3012,7 +3108,7 @@ export const AdminPanelPage: React.FC = () => {
                               text:
                                 err instanceof Error
                                   ? err.message
-                                  : 'Failed to update user permission.',
+                                  : t.common.error,
                             });
                           } finally {
                             setBusy(false);
@@ -3027,12 +3123,12 @@ export const AdminPanelPage: React.FC = () => {
                         {u.allowedByAdmin ? (
                           <>
                             <Ban className="w-3.5 h-3.5" />
-                            <span>Disable (ပိတ်မယ်)</span>
+                            <span>{t.adminPanel.disableUserBtn}</span>
                           </>
                         ) : (
                           <>
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Allow (ခွင့်ပြုမယ်)</span>
+                            <span>{t.adminPanel.allowUserBtn}</span>
                           </>
                         )}
                       </button>
@@ -3052,7 +3148,7 @@ export const AdminPanelPage: React.FC = () => {
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div>
                 <h3 className="font-display text-base font-bold text-[#FDE68A]">
-                  Inspect Payment Request
+                  {t.adminPanel.inspectPaymentTitle}
                 </h3>
                 <p className="text-xs text-[#9C8B86]">{inspectPayment.userEmail}</p>
               </div>
@@ -3067,27 +3163,27 @@ export const AdminPanelPage: React.FC = () => {
 
             <div className="grid grid-cols-2 gap-3 text-xs rounded-xl border border-white/10 bg-[#0B0608] p-3.5">
               <div>
-                <p className="text-[#9C8B86]">Subscription Level</p>
+                <p className="text-[#9C8B86]">{t.adminPanel.levelNameField}</p>
                 <p className="font-semibold text-[#FDE68A]">
                   {inspectPayment.subscriptionLevel}
                 </p>
               </div>
               <div>
-                <p className="text-[#9C8B86]">Amount</p>
+                <p className="text-[#9C8B86]">{t.adminPanel.amountCol}</p>
                 <p className="font-semibold text-[#FAF7F2] tabular-nums">
-                  {inspectPayment.amount.toLocaleString()} {inspectPayment.currency || 'MMK'}
+                  {inspectPayment.amount.toLocaleString(locale)} {inspectPayment.currency || 'MMK'}
                 </p>
               </div>
               <div>
-                <p className="text-[#9C8B86]">Bank Type</p>
+                <p className="text-[#9C8B86]">{t.adminPanel.bankTxCol}</p>
                 <p className="text-[#FAF7F2]">{inspectPayment.bankType}</p>
               </div>
               <div>
-                <p className="text-[#9C8B86]">Transaction ID</p>
+                <p className="text-[#9C8B86]">{t.billing.txIdLabel}</p>
                 <p className="font-mono text-[#FAF7F2]">{inspectPayment.transactionId}</p>
               </div>
               <div className="col-span-2">
-                <p className="text-[#9C8B86]">Sender Account ID</p>
+                <p className="text-[#9C8B86]">{t.adminPanel.senderAccountIdLabel}</p>
                 <p className="text-[#FAF7F2]">{inspectPayment.accountId}</p>
               </div>
             </div>
@@ -3095,20 +3191,20 @@ export const AdminPanelPage: React.FC = () => {
             <div className="rounded-xl border border-white/10 bg-[#0B0608] p-2 flex items-center justify-center max-h-[340px] overflow-auto">
               <SecureAssetImage
                 src={inspectPayment.screenshotUrl}
-                alt="Payment screenshot proof"
+                alt={t.billing.screenshotLabel}
                 className="max-h-[320px] w-auto object-contain rounded-lg"
               />
             </div>
 
             <div>
               <label className="block text-xs text-[#C7B7B2] mb-1">
-                Admin Note (Optional — shown to User)
+                {t.billing.adminNoteCol}
               </label>
               <input
                 type="text"
                 value={reviewNote}
                 onChange={(e) => setReviewNote(e.target.value)}
-                placeholder="e.g., Verified receipt / Invalid transaction reference"
+                placeholder={t.adminPanel.adminNotePlaceholder}
                 className="w-full rounded-xl border border-white/15 bg-[#0B0608] px-3.5 py-2 text-xs text-white"
               />
             </div>
@@ -3121,7 +3217,7 @@ export const AdminPanelPage: React.FC = () => {
                   onClick={() => handlePaymentDecision(inspectPayment, 'rejected')}
                   className="rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-900/50 cursor-pointer"
                 >
-                  Reject Payment
+                  {t.adminPanel.rejectBtn}
                 </button>
                 <button
                   type="button"
@@ -3129,12 +3225,13 @@ export const AdminPanelPage: React.FC = () => {
                   onClick={() => handlePaymentDecision(inspectPayment, 'approved')}
                   className="rounded-xl bg-gradient-to-r from-emerald-700 to-emerald-500 px-4 py-2 text-xs font-semibold text-white hover:brightness-110 cursor-pointer"
                 >
-                  Approve &amp; Upgrade Level
+                  {t.adminPanel.approveBtn}
                 </button>
               </div>
             ) : (
               <p className="text-xs text-right text-[#9C8B86] capitalize">
-                Decision already finalized: {inspectPayment.status}
+                {t.adminPanel.decisionFinalizedPrefix}{' '}
+                {inspectPayment.status === 'approved' ? t.common.approved : t.common.rejected}
               </p>
             )}
           </div>
@@ -3150,7 +3247,9 @@ export const AdminPanelPage: React.FC = () => {
           >
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="font-display text-base font-bold text-[#FDE68A]">
-                {editingBank ? `Edit ${editingBank.bankName}` : 'Add Bank / Wallet Account'}
+                {editingBank
+                  ? tf(t.adminPanel.editBankTitle, { name: editingBank.bankName })
+                  : t.adminPanel.addBankModalTitle}
               </h3>
               <button
                 type="button"
@@ -3163,7 +3262,9 @@ export const AdminPanelPage: React.FC = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] text-[#C7B7B2] mb-1">Bank Name</label>
+                <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                  {t.adminPanel.bankNamePlaceholder}
+                </label>
                 <input
                   type="text"
                   required
@@ -3174,11 +3275,13 @@ export const AdminPanelPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#C7B7B2] mb-1">Bank Logo Upload</label>
+                <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                  {t.adminPanel.bankLogoField}
+                </label>
                 <div className="flex items-center gap-2">
                   <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#0B0608] px-3 py-2 text-xs text-[#FDE68A] cursor-pointer">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>{bankUploading ? 'Uploading...' : 'Upload Logo'}</span>
+                    <span>{bankUploading ? t.common.uploading : t.adminPanel.maintLogoUpload}</span>
                     <input
                       type="file"
                       accept="image/png,image/jpeg,image/webp,image/gif"
@@ -3189,7 +3292,7 @@ export const AdminPanelPage: React.FC = () => {
                   {bankLogoUrl && (
                     <img
                       src={bankLogoUrl}
-                      alt="Bank logo preview"
+                      alt={t.adminPanel.bankLogoField}
                       referrerPolicy="no-referrer"
                       className="h-8 w-8 rounded object-cover border border-white/15"
                     />
@@ -3197,7 +3300,9 @@ export const AdminPanelPage: React.FC = () => {
                 </div>
               </div>
               <div>
-                <label className="block text-[11px] text-[#C7B7B2] mb-1">Account Name</label>
+                <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                  {t.adminPanel.bankAccNamePlaceholder}
+                </label>
                 <input
                   type="text"
                   required
@@ -3207,7 +3312,9 @@ export const AdminPanelPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#C7B7B2] mb-1">Account Number</label>
+                <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                  {t.adminPanel.bankAccNumPlaceholder}
+                </label>
                 <input
                   type="text"
                   required
@@ -3217,7 +3324,9 @@ export const AdminPanelPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#C7B7B2] mb-1">Subscription Level</label>
+                <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                  {t.adminPanel.levelNameField}
+                </label>
                 <input
                   type="text"
                   value={bankSubLevel}
@@ -3227,7 +3336,9 @@ export const AdminPanelPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[#C7B7B2] mb-1">Price (MMK)</label>
+                <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                  {t.adminPanel.amountCol} (MMK)
+                </label>
                 <input
                   type="number"
                   min={0}
@@ -3239,7 +3350,9 @@ export const AdminPanelPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-[11px] text-[#C7B7B2] mb-1">Caption</label>
+              <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                {t.adminPanel.maintCaptionField}
+              </label>
               <input
                 type="text"
                 value={bankCaption}
@@ -3249,7 +3362,9 @@ export const AdminPanelPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-[11px] text-[#C7B7B2] mb-1">Payment Instructions</label>
+              <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                {t.adminPanel.bankNotesPlaceholder}
+              </label>
               <textarea
                 rows={2}
                 value={bankInstructions}
@@ -3265,7 +3380,7 @@ export const AdminPanelPage: React.FC = () => {
                 onChange={(e) => setBankActive(e.target.checked)}
                 className="accent-[#D4AF37]"
               />
-              <span>Visible to Users (Active ON)</span>
+              <span>{t.adminPanel.visibleToUsersLabel}</span>
             </label>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -3274,14 +3389,14 @@ export const AdminPanelPage: React.FC = () => {
                 onClick={() => setBankEditorOpen(false)}
                 className="px-4 py-2 rounded-xl border border-white/15 text-xs text-[#C7B7B2] cursor-pointer"
               >
-                Cancel
+                {t.common.cancel}
               </button>
               <button
                 type="submit"
                 disabled={busy || bankUploading}
                 className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#991B1B] to-[#D97706] text-xs font-semibold text-white cursor-pointer"
               >
-                {editingBank ? 'Update Bank' : 'Save Bank'}
+                {editingBank ? t.adminPanel.updateBankBtn : t.adminPanel.saveBankBtn}
               </button>
             </div>
           </form>
@@ -3297,7 +3412,7 @@ export const AdminPanelPage: React.FC = () => {
           >
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="font-display text-base font-bold text-[#FDE68A]">
-                {editingContact ? 'Edit Support Contact' : 'Add Support Contact'}
+                {editingContact ? t.adminPanel.editContactTitle : t.adminPanel.addContactModalTitle}
               </h3>
               <button
                 type="button"
@@ -3309,47 +3424,53 @@ export const AdminPanelPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-[11px] text-[#C7B7B2] mb-1">Platform</label>
+              <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                {t.adminPanel.contactPlatformField}
+              </label>
               <select
                 value={contactPlatform}
                 onChange={(e) => setContactPlatform(e.target.value as ContactPlatform)}
                 className="w-full rounded-xl border border-white/15 bg-[#0B0608] px-3 py-2 text-xs text-white"
               >
-                <option value="telegram">Telegram</option>
-                <option value="viber">Viber</option>
+                <option value="telegram">{t.common.telegram}</option>
+                <option value="viber">{t.common.viber}</option>
                 <option value="phone">Phone</option>
                 <option value="other">Other</option>
               </select>
             </div>
 
             <div>
-              <label className="block text-[11px] text-[#C7B7B2] mb-1">Contact Name</label>
+              <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                {t.adminPanel.contactNameField}
+              </label>
               <input
                 type="text"
                 required
                 value={contactName}
                 onChange={(e) => setContactName(e.target.value)}
-                placeholder="e.g., Forever Bot Billing Support"
+                placeholder="Forever Bot Support"
                 className="w-full rounded-xl border border-white/15 bg-[#0B0608] px-3 py-2 text-xs text-white"
               />
             </div>
 
             <div>
               <label className="block text-[11px] text-[#C7B7B2] mb-1">
-                Handle / Phone Number / URL
+                {t.adminPanel.contactValueField}
               </label>
               <input
                 type="text"
                 required
                 value={contactValue}
                 onChange={(e) => setContactValue(e.target.value)}
-                placeholder="@admin or +959..."
+                placeholder="@admin / +959..."
                 className="w-full rounded-xl border border-white/15 bg-[#0B0608] px-3 py-2 text-xs font-mono text-white"
               />
             </div>
 
             <div>
-              <label className="block text-[11px] text-[#C7B7B2] mb-1">Description</label>
+              <label className="block text-[11px] text-[#C7B7B2] mb-1">
+                {t.adminPanel.contactDescField}
+              </label>
               <textarea
                 rows={2}
                 value={contactDesc}
@@ -3365,7 +3486,7 @@ export const AdminPanelPage: React.FC = () => {
                 onChange={(e) => setContactActive(e.target.checked)}
                 className="accent-[#D4AF37]"
               />
-              <span>Show to Users (Active ON)</span>
+              <span>{t.adminPanel.showToUsersLabel}</span>
             </label>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -3374,14 +3495,14 @@ export const AdminPanelPage: React.FC = () => {
                 onClick={() => setContactEditorOpen(false)}
                 className="px-4 py-2 rounded-xl border border-white/15 text-xs text-[#C7B7B2] cursor-pointer"
               >
-                Cancel
+                {t.common.cancel}
               </button>
               <button
                 type="submit"
                 disabled={busy}
                 className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#991B1B] to-[#D97706] text-xs font-semibold text-white cursor-pointer"
               >
-                {editingContact ? 'Update Contact' : 'Save Contact'}
+                {editingContact ? t.adminPanel.updateContactBtn : t.adminPanel.saveContactBtn}
               </button>
             </div>
           </form>

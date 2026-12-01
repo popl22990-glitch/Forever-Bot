@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { MaintenanceConfigRecord } from '../types';
 import { resolveApiUrl } from '../lib/apiClient';
+import { LanguageSwitcher, useLanguage } from '../context/LanguageContext';
 
 interface MaintenanceViewProps {
   config: MaintenanceConfigRecord;
@@ -42,11 +43,11 @@ function buildTelegramHref(raw?: string): string {
   return `https://t.me/${handle}`;
 }
 
-function formatTimeDisplay(raw?: string): string {
+function formatTimeDisplay(raw: string | undefined, locale: string): string {
   if (!raw) return '';
   const ts = Date.parse(raw);
   if (Number.isNaN(ts)) return raw;
-  return new Date(ts).toLocaleString([], {
+  return new Date(ts).toLocaleString(locale, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -62,6 +63,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
   onAdminSignIn,
   onSignOut,
 }) => {
+  const { t, tf, locale } = useLanguage();
   const [copiedKey, setCopiedKey] = useState<'viber' | 'telegram' | null>(null);
   const [logoError, setLogoError] = useState(false);
 
@@ -159,7 +161,6 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
           : 'min-h-screen w-full'
       }`}
     >
-      {/* Optional Custom Background Image */}
       {config.backgroundImageUrl && (
         <img
           src={resolveApiUrl(config.backgroundImageUrl)}
@@ -169,7 +170,6 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         />
       )}
 
-      {/* Subtle Readability Gradient */}
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
@@ -178,27 +178,29 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         }}
       />
 
-      {/* Top Strip */}
-      <header className="relative z-10 px-6 py-4 border-b border-white/10 flex items-center justify-between gap-4">
+      {/* Top Strip (preserves exact h-8 w-8 header FB badge) */}
+      <header className="relative z-10 px-6 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2.5">
           <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-[#991B1B] to-[#D4AF37] flex items-center justify-center font-display font-bold text-xs text-white shrink-0">
             FB
           </div>
           <span className="font-display text-sm font-bold tracking-wide text-[#FDE68A]">
-            FOREVER BOT
+            {t.common.brandName}
           </span>
         </div>
 
-        <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-950/50 px-3 py-1 text-[11px] font-semibold text-amber-200 whitespace-nowrap">
-          <Wrench className="w-3 h-3" />
-          Scheduled Maintenance
-        </span>
+        <div className="flex items-center gap-2.5">
+          {!previewMode && <LanguageSwitcher compact />}
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-950/50 px-3 py-1 text-[11px] font-semibold text-amber-200 whitespace-nowrap">
+            <Wrench className="w-3 h-3" />
+            {t.maintenance.badge}
+          </span>
+        </div>
       </header>
 
       {/* Main Content */}
       <main className="relative z-10 flex-1 flex items-center justify-center p-6 sm:p-10">
         <div className="max-w-xl w-full rounded-2xl border border-[#D4AF37]/30 bg-[#140A0D]/90 p-6 sm:p-8 text-center space-y-6">
-          {/* Uploaded Logo or Icon */}
           <div className="flex justify-center">
             {config.logoUrl && !logoError ? (
               <img
@@ -217,7 +219,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
 
           <div className="space-y-2.5">
             <h1 className="font-display text-2xl sm:text-3xl font-bold leading-tight text-balance">
-              {config.mainCaption || 'System Upgrade in Progress'}
+              {config.mainCaption || t.maintenance.defaultCaption}
             </h1>
             {config.subtitle && (
               <p className="text-sm sm:text-base font-medium text-[#FDE68A]">
@@ -231,40 +233,37 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
             )}
           </div>
 
-          {/* Maintenance Schedule */}
           {(config.startTime || config.expectedEndTime) && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left rounded-xl border border-white/10 bg-[#0B0608]/80 p-4 text-xs">
               <div className="space-y-0.5">
                 <p className="text-[11px] text-[#9C8B86] flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>Maintenance Started</span>
+                  <span>{t.maintenance.startedLabel}</span>
                 </p>
                 <p className="font-mono text-[#FAF7F2] tabular-nums">
-                  {formatTimeDisplay(config.startTime) || 'In Progress'}
+                  {formatTimeDisplay(config.startTime, locale) || t.maintenance.inProgress}
                 </p>
               </div>
               <div className="space-y-0.5">
                 <p className="text-[11px] text-[#9C8B86] flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Expected Completion</span>
+                  <span>{t.maintenance.expectedLabel}</span>
                 </p>
                 <p className="font-mono text-[#FDE68A] tabular-nums">
-                  {formatTimeDisplay(config.expectedEndTime) || 'Shortly'}
+                  {formatTimeDisplay(config.expectedEndTime, locale) || t.maintenance.shortly}
                 </p>
               </div>
             </div>
           )}
 
-          {/* Action CTA */}
           <div className="flex flex-wrap items-center justify-center gap-3">
             {renderPrimaryButton()}
           </div>
 
-          {/* Direct Support Contacts */}
           {(config.viberContact || config.telegramContact) && (
             <div className="border-t border-white/10 pt-5 space-y-2.5">
               <p className="text-[11px] uppercase tracking-wider text-[#9C8B86]">
-                Official Support Channels
+                {t.maintenance.supportChannels}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2.5 text-xs">
                 {config.viberContact && (
@@ -274,7 +273,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                     className="inline-flex items-center gap-2 rounded-xl border border-purple-400/35 bg-purple-950/30 px-3.5 py-2 text-purple-200 hover:bg-purple-950/50 cursor-pointer"
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
-                    <span>Viber: {config.viberContact}</span>
+                    <span>{t.common.viber}: {config.viberContact}</span>
                     {copiedKey === 'viber' ? (
                       <Check className="w-3 h-3 text-emerald-400" />
                     ) : (
@@ -291,7 +290,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                     className="inline-flex items-center gap-2 rounded-xl border border-sky-400/35 bg-sky-950/30 px-3.5 py-2 text-sky-200 hover:bg-sky-950/50"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>Telegram: {config.telegramContact}</span>
+                    <span>{t.common.telegram}: {config.telegramContact}</span>
                   </a>
                 )}
               </div>
@@ -300,13 +299,12 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
         </div>
       </main>
 
-      {/* Footer & Admin Bypass Access */}
       {!previewMode && (
         <footer className="relative z-10 px-6 py-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs text-[#9C8B86]">
           <span>
             {userEmail
-              ? `Signed in as ${userEmail} — User workspace temporarily paused during maintenance.`
-              : 'FOREVER BOT SaaS Infrastructure'}
+              ? tf(t.maintenance.signedInPaused, { email: userEmail })
+              : t.maintenance.footerBrand}
           </span>
 
           <div className="flex items-center gap-3">
@@ -317,7 +315,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/30 bg-[#140A0D] px-3 py-1.5 text-xs font-medium text-[#FDE68A] hover:border-[#D4AF37] cursor-pointer whitespace-nowrap"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Administrator Sign-In</span>
+                <span>{t.maintenance.adminSignIn}</span>
               </button>
             )}
             {onSignOut && (
@@ -327,7 +325,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#140A0D] px-3 py-1.5 text-xs text-[#C7B7B2] hover:text-white cursor-pointer whitespace-nowrap"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>Sign Out</span>
+                <span>{t.maintenance.signOut}</span>
               </button>
             )}
           </div>

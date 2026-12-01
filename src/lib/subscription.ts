@@ -46,6 +46,7 @@ export interface SubscriptionEvaluation {
   planStartDate: string;
   expiresAt: string;
   reason: string;
+  reasonCode: '' | 'pending_activation' | 'expired';
 }
 
 export function emailToInviteId(email: string): string {
@@ -108,6 +109,7 @@ export function evaluateSubscription(
       planStartDate,
       expiresAt: '',
       reason: '',
+      reasonCode: '',
     };
   }
 
@@ -127,6 +129,7 @@ export function evaluateSubscription(
       planStartDate,
       expiresAt: '',
       reason: '',
+      reasonCode: '',
     };
   }
 
@@ -147,6 +150,7 @@ export function evaluateSubscription(
       expiresAt: '',
       reason:
         'သင့်အကောင့်အတွက် အသုံးပြုရက် (Days) မသတ်မှတ်ရသေးပါ။ Bot/Page ချိတ်ဆက်ခြင်း/ဖြုတ်ခြင်းသာ ပြုလုပ်နိုင်ပြီး စာပြန်ခြင်းနှင့် Broadcast ပို့ခြင်း ပိတ်ထားပါသည်။',
+      reasonCode: 'pending_activation',
     };
   }
 
@@ -169,6 +173,7 @@ export function evaluateSubscription(
       expiresAt: profile.expiresAt,
       reason:
         'သင့်အကောင့် သက်တမ်းရက်ပြည့်သွားပါပြီ။ Bot/Page ချိတ်ဆက်/ဖြုတ်ခြင်း ဆက်လက်လုပ်နိုင်သော်လည်း စာပြန်ခြင်းနှင့် Broadcast ပို့ခြင်း ပိတ်ထားပါသည်။',
+      reasonCode: 'expired',
     };
   }
 
@@ -188,6 +193,7 @@ export function evaluateSubscription(
     planStartDate,
     expiresAt: profile.expiresAt,
     reason: '',
+    reasonCode: '',
   };
 }
 

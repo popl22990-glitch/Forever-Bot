@@ -13,6 +13,7 @@ import {
   FileText,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useLanguage } from '../context/LanguageContext';
 import { authFetch, parseApiJson, resolveApiUrl } from '../lib/apiClient';
 import type { BroadcastMessagingTag, BroadcastRecord, CustomerRecord, MessageType } from '../types';
 
@@ -25,6 +26,7 @@ function isWithinMeta24h(customer: CustomerRecord): boolean {
 }
 
 export const BroadcastPage: React.FC = () => {
+  const { t, tf } = useLanguage();
   const {
     workspaceUid,
     bots,
@@ -35,6 +37,13 @@ export const BroadcastPage: React.FC = () => {
     pricingConfig,
     createBroadcast,
   } = useStore();
+
+  const subscriptionLockReason =
+    subscriptionStatus.reasonCode === 'pending_activation'
+      ? t.subscription.pendingActivationReason
+      : subscriptionStatus.reasonCode === 'expired'
+      ? t.subscription.expiredReason
+      : subscriptionStatus.reason;
 
   const connectedBots = useMemo(
     () => bots.filter((b) => b.status === 'connected'),
@@ -126,7 +135,7 @@ export const BroadcastPage: React.FC = () => {
         fileSize?: number;
         error?: string;
       }>(res);
-      if (!res.ok || !json.url) throw new Error(json.error || 'Upload failed');
+      if (!res.ok || !json.url) throw new Error(json.error || t.broadcast.uploadFailedErr);
       setMediaUrl(json.url);
       setLocalFilePath(json.localPath || '');
       setFileBase64(json.fileBase64 || '');
@@ -135,7 +144,7 @@ export const BroadcastPage: React.FC = () => {
     } catch (err) {
       setFeedback({
         type: 'err',
-        msg: err instanceof Error ? err.message : 'Upload failed',
+        msg: err instanceof Error ? err.message : t.broadcast.uploadFailedErr,
       });
     } finally {
       setUploading(false);
@@ -145,19 +154,19 @@ export const BroadcastPage: React.FC = () => {
   const launchBroadcast = async () => {
     if (!activeBot) return;
     if (!subscriptionStatus.active) {
-      setFeedback({ type: 'err', msg: subscriptionStatus.reason });
+      setFeedback({ type: 'err', msg: subscriptionLockReason });
       return;
     }
     if (effectiveSelected.length === 0) {
-      setFeedback({ type: 'err', msg: 'Select at least one eligible customer.' });
+      setFeedback({ type: 'err', msg: t.broadcast.noTargetsErr });
       return;
     }
     if (messageType === 'text' && !text.trim()) {
-      setFeedback({ type: 'err', msg: 'Enter broadcast message text.' });
+      setFeedback({ type: 'err', msg: t.broadcast.emptyPayloadErr });
       return;
     }
     if (messageType !== 'text' && !mediaUrl.trim()) {
-      setFeedback({ type: 'err', msg: 'Upload a media file or enter an HTTPS media URL.' });
+      setFeedback({ type: 'err', msg: t.broadcast.emptyPayloadErr });
       return;
     }
 
@@ -229,12 +238,12 @@ export const BroadcastPage: React.FC = () => {
       await createBroadcast(record);
       setFeedback({
         type: 'ok',
-        msg: `Broadcast queued for ${recipients.length} real subscribers with rate-limit protection.`,
+        msg: tf(t.broadcast.queuedSuccess, { count: recipients.length }),
       });
     } catch (err) {
       setFeedback({
         type: 'err',
-        msg: err instanceof Error ? err.message : 'Failed to start broadcast',
+        msg: err instanceof Error ? err.message : t.auth.errGenericSignIn,
       });
     } finally {
       setLaunching(false);
@@ -255,10 +264,10 @@ export const BroadcastPage: React.FC = () => {
           <div className="flex items-center justify-between border-b border-white/10 pb-4">
             <div>
               <h2 className="font-display text-lg font-semibold text-[#FAF7F2]">
-                New Broadcast Campaign
+                {t.broadcast.title}
               </h2>
               <p className="text-xs text-[#9C8B86]">
-                Deliveries strictly target real subscribed customers with queue throttling and deduplication.
+                {t.broadcast.subtitle}
               </p>
             </div>
           </div>
@@ -267,9 +276,9 @@ export const BroadcastPage: React.FC = () => {
             <div className="rounded-xl border border-red-500/40 bg-red-950/40 p-4 space-y-1.5 text-xs text-red-100">
               <div className="flex items-center gap-2 font-semibold text-[#FDE68A]">
                 <Lock className="w-4 h-4 shrink-0 text-red-300" />
-                <span>Broadcast Blocked — Account Expired / Pending Activation</span>
+                <span>{t.broadcast.lockedTitle}</span>
               </div>
-              <p className="text-red-200/90 leading-relaxed">{subscriptionStatus.reason}</p>
+              <p className="text-red-200/90 leading-relaxed">{subscriptionLockReason}</p>
               <p className="text-[11px] text-[#FDE68A]/90">
                 {pricingConfig.contactText}
                 {pricingConfig.plans.length > 0 &&
@@ -300,7 +309,7 @@ export const BroadcastPage: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#C7B7B2]">
-                Connected Bot / Facebook Page
+                {t.broadcast.targetChannelLabel}
               </label>
               <select
                 value={activeBot?.id || ''}
@@ -312,16 +321,16 @@ export const BroadcastPage: React.FC = () => {
                 className="w-full rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-sm text-[#FAF7F2] focus:border-[#D4AF37] focus:outline-none"
               >
                 {connectedBots.length === 0 ? (
-                  <option value="">No connected channels available</option>
+                  <option value="">{t.broadcast.noConnectedBots}</option>
                 ) : (
                   connectedBots.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name} (
                       {b.platform === 'viber'
-                        ? 'Viber'
+                        ? t.common.viber
                         : b.platform === 'facebook'
-                        ? 'Facebook Page'
-                        : 'Telegram'}
+                        ? t.common.facebook
+                        : t.common.telegram}
                       )
                     </option>
                   ))
@@ -331,13 +340,13 @@ export const BroadcastPage: React.FC = () => {
 
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[#C7B7B2]">
-                Campaign Title
+                {t.broadcast.campaignTitleLabel}
               </label>
               <input
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g., VIP Promotion Update"
+                placeholder={t.broadcast.campaignTitlePlaceholder}
                 className="w-full rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-sm text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
               />
             </div>
@@ -347,36 +356,31 @@ export const BroadcastPage: React.FC = () => {
             <div className="rounded-xl border border-[#1877F2]/35 bg-[#0B0608] p-4 space-y-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="font-semibold text-[#93C5FD]">
-                  Meta Messenger Policy &amp; Messaging Type
+                  {t.broadcast.metaPolicyTitle}
                 </label>
-                <span className="text-[11px] text-[#9C8B86]">Strict 24-Hour Window Enforcement</span>
+                <span className="text-[11px] text-[#9C8B86]">{t.broadcast.msgTagLabel}</span>
               </div>
               <select
                 value={messagingTag}
                 onChange={(e) => setMessagingTag(e.target.value as BroadcastMessagingTag)}
                 className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white focus:border-[#1877F2] focus:outline-none"
               >
-                <option value="RESPONSE">
-                  Standard 24-Hour Messaging Window (RESPONSE — Eligible active chats only)
-                </option>
-                <option value="CONFIRMED_EVENT_UPDATE">
-                  CONFIRMED_EVENT_UPDATE Tag (Non-promotional event reminders only)
-                </option>
-                <option value="POST_PURCHASE_UPDATE">
-                  POST_PURCHASE_UPDATE Tag (Non-promotional order/shipping updates only)
-                </option>
-                <option value="ACCOUNT_UPDATE">
-                  ACCOUNT_UPDATE Tag (Non-promotional account alerts only)
-                </option>
+                <option value="RESPONSE">{t.broadcast.msgTagStandard}</option>
+                <option value="CONFIRMED_EVENT_UPDATE">{t.broadcast.msgTagEventUpdate}</option>
+                <option value="POST_PURCHASE_UPDATE">{t.broadcast.msgTagOrderUpdate}</option>
+                <option value="ACCOUNT_UPDATE">{t.broadcast.msgTagAccountUpdate}</option>
               </select>
               <p className="text-[11px] text-[#9C8B86] leading-relaxed">
-                Meta Messenger Platform prohibits promotional broadcasts outside the 24-hour customer interaction window. Recipients outside the 24h window are blocked automatically when using Standard 24-Hour Messaging.
+                {t.broadcast.metaPolicyDesc}
               </p>
               {messagingTag === 'RESPONSE' && fbOutside24hCount > 0 && (
                 <div className="rounded-lg border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-amber-200 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
                   <span>
-                    {fbOutside24hCount} of {effectiveSelected.length} selected recipient(s) are outside Meta&apos;s 24-hour window and will fail Meta policy validation unless they message the Page again.
+                    {tf(t.broadcast.fbOutside24hWarn, {
+                      outside: fbOutside24hCount,
+                      total: effectiveSelected.length,
+                    })}
                   </span>
                 </div>
               )}
@@ -385,15 +389,15 @@ export const BroadcastPage: React.FC = () => {
 
           <div className="space-y-2">
             <label className="block text-xs font-medium text-[#C7B7B2]">
-              Message Format
+              {t.broadcast.msgTypeLabel}
             </label>
             <div className="flex flex-wrap gap-2">
               {(
                 [
-                  { id: 'text', label: 'Text Message', icon: Send },
-                  { id: 'image', label: 'Image + Caption', icon: ImageIcon },
-                  { id: 'audio', label: 'Audio', icon: Music },
-                  { id: 'file', label: 'Document / File', icon: Paperclip },
+                  { id: 'text', label: t.broadcast.typeText, icon: Send },
+                  { id: 'image', label: t.broadcast.typeImage, icon: ImageIcon },
+                  { id: 'audio', label: t.broadcast.typeAudio, icon: Music },
+                  { id: 'file', label: t.broadcast.typeFile, icon: Paperclip },
                 ] as const
               ).map((item) => {
                 const Icon = item.icon;
@@ -419,7 +423,7 @@ export const BroadcastPage: React.FC = () => {
           {messageType !== 'text' && (
             <div className="space-y-2">
               <label className="block text-xs font-medium text-[#C7B7B2]">
-                Media File or HTTPS URL
+                {t.broadcast.mediaHttpsLabel}
               </label>
               <div className="flex gap-2">
                 <input
@@ -430,7 +434,7 @@ export const BroadcastPage: React.FC = () => {
                     setLocalFilePath('');
                     setFileBase64('');
                   }}
-                  placeholder="https://... or upload below"
+                  placeholder={t.broadcast.mediaHttpsPlaceholder}
                   className="flex-1 rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
                 />
                 <input
@@ -452,24 +456,26 @@ export const BroadcastPage: React.FC = () => {
                   onClick={() => fileRef.current?.click()}
                   className="rounded-lg border border-[#D4AF37]/40 bg-[#0B0608] px-3.5 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  {uploading ? 'Uploading...' : 'Upload File'}
+                  {uploading ? t.common.uploading : t.broadcast.uploadFileBtn}
                 </button>
               </div>
               {fileName && (
-                <p className="text-[11px] text-[#9C8B86]">Uploaded: {fileName}</p>
+                <p className="text-[11px] text-[#9C8B86]">
+                  {tf(t.broadcast.uploadedPrefix, { name: fileName })}
+                </p>
               )}
             </div>
           )}
 
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-[#C7B7B2]">
-              {messageType === 'text' ? 'Message Body' : 'Caption (Optional)'}
+              {messageType === 'text' ? t.broadcast.messageTextLabel : t.broadcast.captionOptionalLabel}
             </label>
             <textarea
               rows={4}
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="Write your broadcast message..."
+              placeholder={t.broadcast.messagePlaceholder}
               className="w-full rounded-lg border border-white/10 bg-[#0B0608] px-3.5 py-2.5 text-sm text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
             />
           </div>
@@ -478,7 +484,7 @@ export const BroadcastPage: React.FC = () => {
           <div className="space-y-2 border-t border-white/10 pt-4">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-[#FAF7F2] tabular-nums">
-                Eligible Subscribers ({effectiveSelected.length} / {eligibleCustomers.length} selected)
+                {tf(t.broadcast.recipientListTitle, { count: eligibleCustomers.length })} ({effectiveSelected.length}/{eligibleCustomers.length})
               </span>
               <div className="flex items-center gap-3 text-xs">
                 <button
@@ -486,21 +492,21 @@ export const BroadcastPage: React.FC = () => {
                   onClick={selectAll}
                   className="text-[#FDE68A] hover:underline cursor-pointer"
                 >
-                  Select All
+                  {t.broadcast.selectAll}
                 </button>
                 <button
                   type="button"
                   onClick={clearAll}
                   className="text-[#9C8B86] hover:text-white cursor-pointer"
                 >
-                  Clear
+                  {t.common.clear}
                 </button>
               </div>
             </div>
 
             {eligibleCustomers.length === 0 ? (
               <div className="rounded-lg border border-dashed border-white/15 p-4 text-center text-xs text-[#9C8B86]">
-                No eligible subscribers found for this bot yet. Real customers appear once they message or subscribe to the bot.
+                {t.broadcast.noEligibleEmpty}
               </div>
             ) : (
               <div className="max-h-48 overflow-y-auto rounded-lg border border-white/10 bg-[#0B0608] divide-y divide-white/5">
@@ -526,7 +532,7 @@ export const BroadcastPage: React.FC = () => {
                               within24 ? 'text-emerald-400' : 'text-amber-300'
                             }`}
                           >
-                            {within24 ? 'Within 24h' : 'Outside 24h'}
+                            {within24 ? t.broadcast.within24hBadge : t.broadcast.outside24hBadge}
                           </span>
                         )}
                       </div>
@@ -551,7 +557,7 @@ export const BroadcastPage: React.FC = () => {
               }
               onClick={() => {
                 if (!subscriptionStatus.active) {
-                  setFeedback({ type: 'err', msg: subscriptionStatus.reason });
+                  setFeedback({ type: 'err', msg: subscriptionLockReason });
                   return;
                 }
                 if (settings.broadcastRequireConfirm) setConfirmOpen(true);
@@ -562,10 +568,10 @@ export const BroadcastPage: React.FC = () => {
               <Send className="w-4 h-4" />
               <span>
                 {!subscriptionStatus.active
-                  ? 'Broadcast Locked (Expired)'
+                  ? t.broadcast.broadcastLockedExpired
                   : launching
-                  ? 'Dispatching...'
-                  : `Send Broadcast (${effectiveSelected.length})`}
+                  ? t.broadcast.sendingBtn
+                  : `${t.broadcast.sendBroadcastBtn} (${effectiveSelected.length})`}
               </span>
             </button>
           </div>
@@ -574,18 +580,18 @@ export const BroadcastPage: React.FC = () => {
         {/* Live Preview */}
         <div className="xl:col-span-5 rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-6 space-y-4">
           <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-            Message Preview
+            {t.broadcast.previewTitle}
           </h3>
           <div className="rounded-xl border border-white/10 bg-[#0B0608] p-5 space-y-3">
             <div className="flex items-center justify-between text-xs text-[#9C8B86] border-b border-white/5 pb-2">
-              <span>{activeBot ? activeBot.name : 'Select a bot'}</span>
+              <span>{activeBot ? activeBot.name : t.broadcast.selectBotPrompt}</span>
               <span>{activeBot ? activeBot.platform.toUpperCase() : '—'}</span>
             </div>
             <div className="rounded-xl bg-gradient-to-br from-[#7F1D1D] to-[#991B1B] border border-[#D4AF37]/30 p-4 space-y-2.5 text-sm text-white">
               {messageType === 'image' && mediaUrl && (
                 <img
                   src={resolveApiUrl(mediaUrl)}
-                  alt="Preview"
+                  alt={t.broadcast.previewTitle}
                   referrerPolicy="no-referrer"
                   className="rounded-lg max-h-48 w-auto object-contain"
                 />
@@ -596,19 +602,19 @@ export const BroadcastPage: React.FC = () => {
               {messageType === 'file' && mediaUrl && (
                 <div className="flex items-center gap-2 text-xs text-[#FDE68A]">
                   <Paperclip className="w-4 h-4" />
-                  <span>{fileName || 'Document Attachment'}</span>
+                  <span>{fileName || t.broadcast.typeFile}</span>
                 </div>
               )}
               <p className="whitespace-pre-wrap break-words">
-                {text || (messageType === 'text' ? 'Your message preview appears here...' : '')}
+                {text || (messageType === 'text' ? t.broadcast.previewPlaceholder : '')}
               </p>
             </div>
             <div className="flex items-center justify-between text-xs text-[#9C8B86] tabular-nums">
               <span className="inline-flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-[#D4AF37]" />
-                {effectiveSelected.length} recipients
+                {tf(t.broadcast.recipientsLabel, { count: effectiveSelected.length })}
               </span>
-              <span>Rate limit: {settings.broadcastRateLimitMs}ms / msg</span>
+              <span>{tf(t.broadcast.rateLimitInfo, { ms: settings.broadcastRateLimitMs })}</span>
             </div>
           </div>
         </div>
@@ -617,22 +623,22 @@ export const BroadcastPage: React.FC = () => {
       {/* Broadcast History */}
       <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-6 space-y-4">
         <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-          Broadcast History & Delivery Progress
+          {tf(t.broadcast.historyTitle, { count: broadcasts.length })}
         </h3>
         {broadcasts.length === 0 ? (
-          <p className="text-xs text-[#9C8B86]">No broadcast campaigns recorded yet.</p>
+          <p className="text-xs text-[#9C8B86]">{t.broadcast.noBroadcasts}</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-white/10 text-[#9C8B86]">
-                  <th className="py-2.5 pr-4 font-medium">Campaign</th>
-                  <th className="py-2.5 pr-4 font-medium">Channel</th>
-                  <th className="py-2.5 pr-4 font-medium">Progress</th>
-                  <th className="py-2.5 pr-4 font-medium text-right">Success</th>
-                  <th className="py-2.5 pr-4 font-medium text-right">Failed</th>
-                  <th className="py-2.5 pr-4 font-medium">Status</th>
-                  <th className="py-2.5 font-medium text-right">Action</th>
+                  <th className="py-2.5 pr-4 font-medium">{t.broadcast.campaignCol}</th>
+                  <th className="py-2.5 pr-4 font-medium">{t.broadcast.channelCol}</th>
+                  <th className="py-2.5 pr-4 font-medium">{t.broadcast.progressCol}</th>
+                  <th className="py-2.5 pr-4 font-medium text-right">{t.broadcast.sentCount}</th>
+                  <th className="py-2.5 pr-4 font-medium text-right">{t.broadcast.failedCount}</th>
+                  <th className="py-2.5 pr-4 font-medium">{t.broadcast.statusCol}</th>
+                  <th className="py-2.5 font-medium text-right">{t.broadcast.actionCol}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
@@ -642,6 +648,14 @@ export const BroadcastPage: React.FC = () => {
                     bc.totalTargets > 0
                       ? Math.round((done / bc.totalTargets) * 100)
                       : 0;
+                  const bcStatusLabel =
+                    bc.status === 'completed'
+                      ? t.broadcast.statusCompleted
+                      : bc.status === 'running'
+                      ? t.broadcast.statusRunning
+                      : bc.status === 'cancelled'
+                      ? t.broadcast.statusCancelled
+                      : t.broadcast.statusFailed;
                   return (
                     <tr key={bc.id} className="hover:bg-white/[0.02]">
                       <td className="py-3 pr-4 font-medium text-[#FAF7F2]">
@@ -681,7 +695,7 @@ export const BroadcastPage: React.FC = () => {
                               : 'text-red-400'
                           }`}
                         >
-                          {bc.status}
+                          {bcStatusLabel}
                         </span>
                       </td>
                       <td className="py-3 text-right space-x-2">
@@ -692,7 +706,7 @@ export const BroadcastPage: React.FC = () => {
                             className="inline-flex items-center gap-1 rounded border border-red-500/40 px-2.5 py-1 text-[11px] text-red-300 hover:bg-red-950/50 cursor-pointer"
                           >
                             <StopCircle className="w-3.5 h-3.5" />
-                            Stop
+                            {t.broadcast.stopBtn}
                           </button>
                         )}
                         {bc.deliveryReport && bc.deliveryReport.length > 0 && (
@@ -702,7 +716,7 @@ export const BroadcastPage: React.FC = () => {
                             className="inline-flex items-center gap-1 rounded border border-[#D4AF37]/35 px-2.5 py-1 text-[11px] text-[#FDE68A] hover:bg-white/5 cursor-pointer"
                           >
                             <FileText className="w-3.5 h-3.5" />
-                            Report
+                            {t.broadcast.reportBtn}
                           </button>
                         )}
                       </td>
@@ -721,7 +735,7 @@ export const BroadcastPage: React.FC = () => {
           <div className="max-w-md w-full rounded-2xl border border-[#D4AF37]/40 bg-[#140A0D] p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h4 className="font-display text-base font-semibold text-[#FAF7F2]">
-                Confirm Broadcast Delivery
+                {t.broadcast.confirmModalTitle}
               </h4>
               <button
                 type="button"
@@ -732,8 +746,10 @@ export const BroadcastPage: React.FC = () => {
               </button>
             </div>
             <p className="text-xs text-[#C7B7B2] leading-relaxed">
-              Send this {messageType} broadcast via <strong>{activeBot?.name}</strong> to{' '}
-              <strong className="tabular-nums">{effectiveSelected.length}</strong> real subscribed customers?
+              {tf(t.broadcast.confirmSendDesc, {
+                count: effectiveSelected.length,
+                bot: activeBot?.name || '',
+              })}
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -741,14 +757,14 @@ export const BroadcastPage: React.FC = () => {
                 onClick={() => setConfirmOpen(false)}
                 className="px-4 py-2 rounded-lg border border-white/10 text-xs text-[#C7B7B2] hover:bg-white/5 cursor-pointer"
               >
-                Cancel
+                {t.common.cancel}
               </button>
               <button
                 type="button"
                 onClick={launchBroadcast}
                 className="px-4 py-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] text-xs font-semibold text-white hover:brightness-110 cursor-pointer"
               >
-                Confirm & Send
+                {t.broadcast.confirmProceedBtn}
               </button>
             </div>
           </div>
@@ -762,11 +778,11 @@ export const BroadcastPage: React.FC = () => {
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div>
                 <h4 className="font-display text-base font-semibold text-[#FAF7F2]">
-                  {reportBroadcast.title} — Delivery Report
+                  {reportBroadcast.title} — {t.broadcast.reportModalTitle}
                 </h4>
                 <p className="text-xs text-[#9C8B86] mt-0.5 tabular-nums">
-                  {reportBroadcast.platform.toUpperCase()} · Success: {reportBroadcast.successCount} · Failed: {reportBroadcast.failedCount}
-                  {reportBroadcast.messagingTag ? ` · Tag: ${reportBroadcast.messagingTag}` : ''}
+                  {reportBroadcast.platform.toUpperCase()} · {t.broadcast.sentCount}: {reportBroadcast.successCount} · {t.broadcast.failedCount}: {reportBroadcast.failedCount}
+                  {reportBroadcast.messagingTag ? ` · ${reportBroadcast.messagingTag}` : ''}
                 </p>
               </div>
               <button
@@ -795,7 +811,9 @@ export const BroadcastPage: React.FC = () => {
                       item.status === 'sent' ? 'text-emerald-400' : 'text-red-400'
                     }`}
                   >
-                    {item.status === 'sent' ? 'Delivered' : 'Failed'}
+                    {item.status === 'sent'
+                      ? t.broadcast.deliveredStatus
+                      : t.broadcast.failedStatus}
                   </span>
                 </div>
               ))}

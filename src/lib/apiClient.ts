@@ -9,6 +9,33 @@ const FIREBASE_HOSTING_HOSTS = new Set([
   'gen-lang-client-0250089335.firebaseapp.com',
 ]);
 
+export class ApiReachabilityError extends Error {
+  code: 'API_HTML_RESPONSE' | 'API_NETWORK_ERROR';
+  targetUrl: string;
+  httpStatus?: number;
+
+  constructor(
+    message: string,
+    code: 'API_HTML_RESPONSE' | 'API_NETWORK_ERROR',
+    targetUrl: string,
+    httpStatus?: number
+  ) {
+    super(message);
+    this.name = 'ApiReachabilityError';
+    this.code = code;
+    this.targetUrl = targetUrl;
+    this.httpStatus = httpStatus;
+  }
+}
+
+export function isApiReachabilityError(err: unknown): err is ApiReachabilityError {
+  return (
+    err instanceof ApiReachabilityError ||
+    (err instanceof Error &&
+      (err.message.includes('HTML response') || err.message.includes('Cannot reach')))
+  );
+}
+
 export function isFirebaseHostingOrigin(): boolean {
   return typeof window !== 'undefined' && FIREBASE_HOSTING_HOSTS.has(window.location.hostname);
 }
@@ -21,6 +48,16 @@ export function getApiBaseUrlOverride(): string {
       .replace(/\/+$/, '');
     if (!raw) return '';
     if (!/^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?(\/.*)?$/i.test(raw)) return '';
+    try {
+      const parsed = new URL(raw);
+      // Never allow static Firebase Hosting origin or current origin to act as an external API override
+      if (FIREBASE_HOSTING_HOSTS.has(parsed.hostname) || parsed.origin === window.location.origin) {
+        window.localStorage.removeItem(API_OVERRIDE_STORAGE_KEY);
+        return '';
+      }
+    } catch {
+      return '';
+    }
     return raw;
   } catch {
     return '';
@@ -39,6 +76,14 @@ export function setApiBaseUrlOverride(url: string): string {
     }
     if (!/^https?:\/\/[a-zA-Z0-9.-]+(:\d+)?(\/.*)?$/i.test(clean)) {
       throw new Error('Backend API URL must start with https:// or http://');
+    }
+    const parsed = new URL(clean);
+    if (FIREBASE_HOSTING_HOSTS.has(parsed.hostname)) {
+      throw new Error('Firebase Hosting serves static frontend files only and cannot be used as the Backend API URL.');
+    }
+    if (parsed.origin === window.location.origin) {
+      window.localStorage.removeItem(API_OVERRIDE_STORAGE_KEY);
+      return '';
     }
     window.localStorage.setItem(API_OVERRIDE_STORAGE_KEY, clean);
     return clean;
@@ -87,21 +132,77 @@ export function resolveWsUrl(pathWithQuery: string): string {
   return cleanPath;
 }
 
+async function isHtmlLikeResponse(res: Response): Promise<boolean> {
+  const ct = String(res.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/html') || ct.includes('application/xhtml+xml')) {
+    return true;
+  }
+  if (ct.includes('application/json')) {
+    return false;
+  }
+  try {
+    const sample = (await res.clone().text()).trim();
+    return /^<!doctype|^<html/i.test(sample);
+  } catch {
+    return false;
+  }
+}
+
+export async function probeSameOriginApi(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeout = controller ? setTimeout(() => controller.abort(), 3500) : null;
+  try {
+    const res = await fetch('/api/health', {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: controller?.signal,
+    });
+    if (!res.ok) return false;
+    const text = await res.text();
+    const json = JSON.parse(text) as { ok?: boolean };
+    return Boolean(json?.ok);
+  } catch {
+    return false;
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
 export async function checkApiHealth(): Promise<{
   ok: boolean;
   uptimeSeconds?: number;
   error?: string;
 }> {
-  const healthUrl = resolveApiUrl('/api/health');
+  let healthUrl = resolveApiUrl('/api/health');
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeout = controller ? setTimeout(() => controller.abort(), 6000) : null;
   try {
-    const res = await fetch(healthUrl, {
+    let res = await fetch(healthUrl, {
       method: 'GET',
       cache: 'no-store',
+      credentials: 'same-origin',
       signal: controller?.signal,
     });
-    const text = await res.text();
+    let text = await res.text();
+    if (
+      healthUrl !== '/api/health' &&
+      (!res.ok || /^<!doctype|^<html/i.test(text.trim()))
+    ) {
+      const sameOriginHealthy = await probeSameOriginApi();
+      if (sameOriginHealthy) {
+        setApiBaseUrlOverride('');
+        healthUrl = '/api/health';
+        res = await fetch(healthUrl, {
+          method: 'GET',
+          cache: 'no-store',
+          credentials: 'same-origin',
+          signal: controller?.signal,
+        });
+        text = await res.text();
+      }
+    }
     if (!res.ok) {
       return {
         ok: false,
@@ -121,6 +222,10 @@ export async function checkApiHealth(): Promise<{
       };
     }
   } catch (err) {
+    if (healthUrl !== '/api/health' && (await probeSameOriginApi())) {
+      setApiBaseUrlOverride('');
+      return { ok: true };
+    }
     const msg = err instanceof Error ? err.message : 'Network error';
     return {
       ok: false,
@@ -159,6 +264,41 @@ export function resetClientSessionId(): string {
   return getClientSessionId();
 }
 
+export async function publicFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers || {});
+  if (!(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const targetUrl = resolveApiUrl(input);
+  const reqInit: RequestInit = {
+    ...init,
+    headers,
+    credentials: init.credentials || 'same-origin',
+  };
+
+  try {
+    const res = await fetch(targetUrl, reqInit);
+    if (targetUrl !== input && (await isHtmlLikeResponse(res))) {
+      if (await probeSameOriginApi()) {
+        setApiBaseUrlOverride('');
+        return fetch(input, reqInit);
+      }
+    }
+    return res;
+  } catch (err) {
+    if (targetUrl !== input && (await probeSameOriginApi())) {
+      setApiBaseUrlOverride('');
+      return fetch(input, reqInit);
+    }
+    const reason = err instanceof Error ? err.message : 'Network connection failed';
+    throw new ApiReachabilityError(
+      `Cannot reach ForeverBot Backend API server (${targetUrl}): ${reason}.`,
+      'API_NETWORK_ERROR',
+      targetUrl
+    );
+  }
+}
+
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const user = auth.currentUser;
   const headers = new Headers(init.headers || {});
@@ -171,14 +311,32 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
     headers.set('Content-Type', 'application/json');
   }
   const targetUrl = resolveApiUrl(input);
+  const reqInit: RequestInit = {
+    ...init,
+    headers,
+    credentials: init.credentials || 'same-origin',
+  };
   let res: Response;
   try {
-    res = await fetch(targetUrl, { ...init, headers });
+    res = await fetch(targetUrl, reqInit);
+    if (targetUrl !== input && (await isHtmlLikeResponse(res))) {
+      if (await probeSameOriginApi()) {
+        setApiBaseUrlOverride('');
+        res = await fetch(input, reqInit);
+      }
+    }
   } catch (err) {
-    const reason = err instanceof Error ? err.message : 'Network connection failed';
-    throw new Error(
-      `Cannot reach ForeverBot Backend API server (${targetUrl}): ${reason}. Please check your internet connection or verify Backend API Server URL in General Settings.`
-    );
+    if (targetUrl !== input && (await probeSameOriginApi())) {
+      setApiBaseUrlOverride('');
+      res = await fetch(input, reqInit);
+    } else {
+      const reason = err instanceof Error ? err.message : 'Network connection failed';
+      throw new ApiReachabilityError(
+        `Cannot reach ForeverBot Backend API server (${targetUrl}): ${reason}. Please check your internet connection or verify Backend API Server URL in General Settings.`,
+        'API_NETWORK_ERROR',
+        targetUrl
+      );
+    }
   }
   if (typeof window !== 'undefined' && (res.status === 401 || res.status === 503)) {
     try {
@@ -217,8 +375,12 @@ export async function parseApiJson<T>(res: Response): Promise<T> {
   } catch {
     const trimmed = text.trim();
     if (/^<!doctype|^<html/i.test(trimmed)) {
-      throw new Error(
-        `Backend API server unreachable (HTTP ${res.status} HTML response). Check that the ForeverBot Node backend is running and configured in General Settings → Backend API Server URL.`
+      const target = res.url || resolveApiUrl('/api');
+      throw new ApiReachabilityError(
+        `Backend API server unreachable (HTTP ${res.status} HTML response from ${target}). Check that the ForeverBot Node backend is running and configured in Backend API Server URL.`,
+        'API_HTML_RESPONSE',
+        target,
+        res.status
       );
     }
     const snippet = trimmed.replace(/\s+/g, ' ').slice(0, 140);

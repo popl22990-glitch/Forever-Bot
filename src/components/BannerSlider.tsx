@@ -1,76 +1,81 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, ArrowRight } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
 import type { NavSection } from '../types';
 
 interface BannerSlide {
   id: string;
   title: string;
-  burmeseLabel: string;
+  badge: string;
   subtitle: string;
   image: string;
   ctaLabel: string;
   targetNav: NavSection;
 }
 
-const SLIDES: BannerSlide[] = [
-  {
-    id: 'forever-bot',
-    title: 'FOREVER BOT',
-    burmeseLabel: 'Viber နှင့် Telegram ဝန်ဆောင်မှုစနစ်',
-    subtitle: 'သင့် Customer များကို တစ်နေရာတည်းမှ အလွယ်တကူ စီမံခန့်ခွဲလိုက်ပါ',
-    image: '/src/assets/images/banner_forever_bot_1795077343018.jpg',
-    ctaLabel: 'Bot များ စီမံရန်',
-    targetNav: 'bots',
-  },
-  {
-    id: 'smart-inbox',
-    title: 'SMART CUSTOMER INBOX',
-    burmeseLabel: 'တစ်နေရာတည်း စုစည်းထားသော Inbox',
-    subtitle: 'Viber နှင့် Telegram စာများကို တစ်နေရာတည်းတွင် လက်ခံဖြေကြားနိုင်ပါပြီ',
-    image: '/src/assets/images/banner_smart_inbox_1795077343406.jpg',
-    ctaLabel: 'Inbox ဖွင့်ရန်',
-    targetNav: 'inbox',
-  },
-  {
-    id: 'powerful-broadcast',
-    title: 'POWERFUL BROADCAST',
-    burmeseLabel: 'မြန်ဆန်ထိရောက်သော Broadcast စနစ်',
-    subtitle: 'သင့် Customer များထံ သတင်းအချက်အလက်များကို လွယ်ကူမြန်ဆန်စွာ ပို့ဆောင်လိုက်ပါ',
-    image: '/src/assets/images/banner_powerful_broadcast_1795077343579.jpg',
-    ctaLabel: 'Broadcast ပို့ရန်',
-    targetNav: 'broadcast',
-  },
-];
-
 interface BannerSliderProps {
   onNavigate: (section: NavSection) => void;
 }
 
 export const BannerSlider: React.FC<BannerSliderProps> = ({ onNavigate }) => {
+  const { t, tf } = useLanguage();
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
 
+  const slides: BannerSlide[] = useMemo(
+    () => [
+      {
+        id: 'forever-bot',
+        title: 'FOREVER BOT',
+        badge: t.banner.slide1Badge,
+        subtitle: t.banner.slide1Subtitle,
+        image: '/src/assets/images/banner_forever_bot_1795077343018.jpg',
+        ctaLabel: t.banner.slide1Cta,
+        targetNav: 'bots',
+      },
+      {
+        id: 'smart-inbox',
+        title: 'SMART CUSTOMER INBOX',
+        badge: t.banner.slide2Badge,
+        subtitle: t.banner.slide2Subtitle,
+        image: '/src/assets/images/banner_smart_inbox_1795077343406.jpg',
+        ctaLabel: t.banner.slide2Cta,
+        targetNav: 'inbox',
+      },
+      {
+        id: 'powerful-broadcast',
+        title: 'POWERFUL BROADCAST',
+        badge: t.banner.slide3Badge,
+        subtitle: t.banner.slide3Subtitle,
+        image: '/src/assets/images/banner_powerful_broadcast_1795077343579.jpg',
+        ctaLabel: t.banner.slide3Cta,
+        targetNav: 'broadcast',
+      },
+    ],
+    [t]
+  );
+
   useEffect(() => {
     if (paused) return;
     const timer = setInterval(() => {
-      setActiveIndex((prev) => (prev + 1) % SLIDES.length);
+      setActiveIndex((prev) => (prev + 1) % slides.length);
     }, 6000);
     return () => clearInterval(timer);
-  }, [paused]);
+  }, [paused, slides.length]);
 
-  const goPrev = () => setActiveIndex((prev) => (prev - 1 + SLIDES.length) % SLIDES.length);
-  const goNext = () => setActiveIndex((prev) => (prev + 1) % SLIDES.length);
+  const goPrev = () => setActiveIndex((prev) => (prev - 1 + slides.length) % slides.length);
+  const goNext = () => setActiveIndex((prev) => (prev + 1) % slides.length);
 
   return (
     <section
-      aria-label="Promotional Highlights"
+      aria-label={t.banner.ariaLabel}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       className="relative w-full overflow-hidden rounded-2xl border border-[#D4AF37]/35 bg-[#140A0D]"
     >
       <div className="relative h-[260px] sm:h-[290px] lg:h-[320px] w-full">
-        {SLIDES.map((slide, idx) => {
+        {slides.map((slide, idx) => {
           const isActive = idx === activeIndex;
           const hasError = imgErrors[slide.id];
 
@@ -82,7 +87,6 @@ export const BannerSlider: React.FC<BannerSliderProps> = ({ onNavigate }) => {
                 isActive ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'
               }`}
             >
-              {/* Background Image (must be absolute inset-0 so text layer overlays cleanly) */}
               {!hasError ? (
                 <img
                   src={slide.image}
@@ -97,7 +101,6 @@ export const BannerSlider: React.FC<BannerSliderProps> = ({ onNavigate }) => {
                 <div className="absolute inset-0 h-full w-full bg-gradient-to-br from-[#450A0A] via-[#7F1D1D] to-[#1A0D08]" />
               )}
 
-              {/* Red & Gold contrast scrim so Burmese & English typography always remains crisp and legible */}
               <div
                 className="absolute inset-0"
                 style={{
@@ -106,10 +109,9 @@ export const BannerSlider: React.FC<BannerSliderProps> = ({ onNavigate }) => {
                 }}
               />
 
-              {/* Foreground Burmese + English Slide Text */}
               <div className="relative z-10 flex h-full flex-col justify-center px-6 pt-5 pb-14 sm:px-10 lg:px-14 max-w-3xl">
                 <p className="text-xs font-medium text-[#FDE68A] mb-1.5 tabular-nums">
-                  0{idx + 1} / 0{SLIDES.length} · {slide.burmeseLabel}
+                  0{idx + 1} / 0{slides.length} · {slide.badge}
                 </p>
                 <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight bg-gradient-to-r from-[#FFFDF7] via-[#FDE68A] to-[#D4AF37] bg-clip-text text-transparent">
                   {slide.title}
@@ -138,7 +140,7 @@ export const BannerSlider: React.FC<BannerSliderProps> = ({ onNavigate }) => {
         <button
           type="button"
           onClick={goPrev}
-          aria-label="Previous slide"
+          aria-label={t.banner.prevSlide}
           className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#D4AF37]/40 bg-[#12070A]/85 text-[#FDE68A] hover:bg-[#7F1D1D]/80 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-[#FDE68A]"
         >
           <ChevronLeft className="h-4 w-4" />
@@ -146,7 +148,7 @@ export const BannerSlider: React.FC<BannerSliderProps> = ({ onNavigate }) => {
         <button
           type="button"
           onClick={goNext}
-          aria-label="Next slide"
+          aria-label={t.banner.nextSlide}
           className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#D4AF37]/40 bg-[#12070A]/85 text-[#FDE68A] hover:bg-[#7F1D1D]/80 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-[#FDE68A]"
         >
           <ChevronRight className="h-4 w-4" />
@@ -155,14 +157,14 @@ export const BannerSlider: React.FC<BannerSliderProps> = ({ onNavigate }) => {
 
       {/* Slide Indicators */}
       <div className="absolute left-6 sm:left-10 lg:left-14 bottom-4 z-20 flex items-center gap-2">
-        {SLIDES.map((slide, idx) => {
+        {slides.map((slide, idx) => {
           const active = idx === activeIndex;
           return (
             <button
               key={slide.id}
               type="button"
               onClick={() => setActiveIndex(idx)}
-              aria-label={`Go to slide ${idx + 1}: ${slide.title}`}
+              aria-label={tf(t.banner.goToSlide, { num: idx + 1, title: slide.title })}
               className={`h-1.5 rounded-full transition-all cursor-pointer ${
                 active
                   ? 'w-8 bg-gradient-to-r from-[#DC2626] to-[#F59E0B]'

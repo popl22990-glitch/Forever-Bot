@@ -17,6 +17,7 @@ import {
   Download,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useLanguage } from '../context/LanguageContext';
 import { SecureAssetImage } from '../components/SecureAssetImage';
 import { authFetch, parseApiJson, resolveApiUrl } from '../lib/apiClient';
 import type { NavSection, SavedNoteContentType, SavedNotePlatform, SavedNoteRecord } from '../types';
@@ -35,8 +36,8 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
     togglePinSavedNote,
     deleteSavedNote,
   } = useStore();
+  const { t, tf, locale } = useLanguage();
 
-  // Personal note composer state
   const [noteText, setNoteText] = useState('');
   const [pinOnCreate, setPinOnCreate] = useState(false);
   const [pendingAttachment, setPendingAttachment] = useState<{
@@ -49,12 +50,10 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
   const [creating, setCreating] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
 
-  // Filters & search
   const [searchTerm, setSearchTerm] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | SavedNotePlatform>('all');
   const [customerFilter, setCustomerFilter] = useState<string>('all');
 
-  // Strictly isolated per-note action states
   const [copiedNoteId, setCopiedNoteId] = useState<string | null>(null);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editTextDraft, setEditTextDraft] = useState<string>('');
@@ -120,7 +119,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
         mimeType: file.type || 'image/jpeg',
       });
     } catch (err) {
-      setComposerError(err instanceof Error ? err.message : 'Failed to upload image.');
+      setComposerError(err instanceof Error ? err.message : t.inbox.failedUploadErr);
     } finally {
       setUploading(false);
     }
@@ -146,7 +145,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
         error?: string;
       }>(res);
       if (!res.ok || !json.url) {
-        throw new Error(json.error || 'File upload failed.');
+        throw new Error(json.error || t.inbox.failedUploadErr);
       }
       setPendingAttachment({
         contentType: 'file',
@@ -155,7 +154,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
         mimeType: file.type || 'application/octet-stream',
       });
     } catch (err) {
-      setComposerError(err instanceof Error ? err.message : 'Failed to upload file.');
+      setComposerError(err instanceof Error ? err.message : t.inbox.failedUploadErr);
     } finally {
       setUploading(false);
     }
@@ -180,7 +179,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
       setPendingAttachment(null);
       setPinOnCreate(false);
     } catch (err) {
-      setComposerError(err instanceof Error ? err.message : 'Failed to save note.');
+      setComposerError(err instanceof Error ? err.message : t.auth.errGenericSignIn);
     } finally {
       setCreating(false);
     }
@@ -244,7 +243,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
         a.remove();
         setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
       } catch {
-        // Ignore download failure
+        // Ignore
       }
       return;
     }
@@ -269,12 +268,12 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
 
     const platformLabel =
       note.platform === 'telegram'
-        ? 'Telegram'
+        ? t.common.telegram
         : note.platform === 'viber'
-        ? 'Viber'
+        ? t.common.viber
         : note.platform === 'facebook'
-        ? 'Facebook'
-        : 'Personal Note';
+        ? t.common.facebook
+        : t.savedNotes.personalNote;
 
     return (
       <article
@@ -285,7 +284,6 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
             : 'border-white/10 bg-[#140A0D]'
         }`}
       >
-        {/* Note Header */}
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="space-y-0.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -317,19 +315,19 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
               {note.pinned && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#FDE68A]">
                   <Pin className="w-3 h-3" />
-                  <span>Pinned</span>
+                  <span>{t.savedNotes.pinnedBadge}</span>
                 </span>
               )}
             </div>
             <p className="text-[11px] font-mono text-[#7D6C67] tabular-nums">
-              Saved {note.savedAtIso ? new Date(note.savedAtIso).toLocaleString() : '—'}
+              {t.savedNotes.savedAtPrefix}{' '}
+              {note.savedAtIso ? new Date(note.savedAtIso).toLocaleString(locale) : t.common.na}
               {isEdited && note.updatedAtIso
-                ? ` · Edited ${new Date(note.updatedAtIso).toLocaleString()}`
+                ? ` · ${t.savedNotes.editedAtPrefix} ${new Date(note.updatedAtIso).toLocaleString(locale)}`
                 : ''}
             </p>
           </div>
 
-          {/* Per-Note Isolated Toolbar */}
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             {note.customerId && (
               <button
@@ -338,7 +336,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
                 className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/35 bg-[#0B0608] px-2.5 py-1.5 text-[11px] font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer"
               >
                 <MessageSquare className="w-3 h-3" />
-                <span>Open Chat</span>
+                <span>{t.savedNotes.openChatAction}</span>
               </button>
             )}
 
@@ -352,7 +350,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
               }`}
             >
               {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-              <span>{isCopied ? 'Copied' : 'Copy'}</span>
+              <span>{isCopied ? t.savedNotes.copiedAction : t.savedNotes.copyAction}</span>
             </button>
 
             <button
@@ -361,7 +359,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
               className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#0B0608] px-2.5 py-1.5 text-[11px] font-medium text-[#C7B7B2] hover:text-white cursor-pointer"
             >
               <Edit3 className="w-3 h-3" />
-              <span>{isEditing ? 'Cancel' : 'Edit'}</span>
+              <span>{isEditing ? t.common.cancel : t.common.edit}</span>
             </button>
 
             <button
@@ -370,7 +368,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
               className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#0B0608] px-2.5 py-1.5 text-[11px] font-medium text-[#C7B7B2] hover:text-[#FDE68A] cursor-pointer"
             >
               {note.pinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
-              <span>{note.pinned ? 'Unpin' : 'Pin'}</span>
+              <span>{note.pinned ? t.savedNotes.unpinAction : t.savedNotes.pinAction}</span>
             </button>
 
             {isConfirmDelete ? (
@@ -381,7 +379,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
                   onClick={() => void handleDeleteSingleNote(note.id)}
                   className="rounded-lg bg-rose-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-600 cursor-pointer disabled:opacity-50"
                 >
-                  {deletingId === note.id ? '...' : 'Confirm'}
+                  {deletingId === note.id ? '...' : t.savedNotes.confirmDelete}
                 </button>
                 <button
                   type="button"
@@ -395,7 +393,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
               <button
                 type="button"
                 onClick={() => setConfirmDeleteId(note.id)}
-                aria-label="Delete note"
+                aria-label={t.savedNotes.deleteAria}
                 className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#0B0608] px-2.5 py-1.5 text-[11px] font-medium text-rose-300 hover:border-rose-500/40 cursor-pointer"
               >
                 <Trash2 className="w-3 h-3" />
@@ -404,13 +402,12 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
           </div>
         </div>
 
-        {/* Media Attachment Preview */}
         {note.mediaUrl && note.contentType === 'image' && (
           <div className="space-y-2">
             <div className="overflow-hidden rounded-xl border border-white/10 bg-[#0B0608] inline-block max-w-full">
               <SecureAssetImage
                 src={note.mediaUrl}
-                alt={note.fileName || 'Saved note image'}
+                alt={note.fileName || t.savedNotes.downloadImageAction}
                 className="max-h-72 w-auto object-contain"
               />
             </div>
@@ -421,7 +418,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
                 className="inline-flex items-center gap-1.5 text-[11px] text-[#FDE68A] hover:underline cursor-pointer"
               >
                 <Download className="w-3 h-3" />
-                <span>{note.fileName || 'Download image'}</span>
+                <span>{note.fileName || t.savedNotes.downloadImageAction}</span>
               </button>
             </div>
           </div>
@@ -431,7 +428,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
           <div className="rounded-xl border border-white/10 bg-[#0B0608] px-3.5 py-2.5 inline-flex items-center gap-2.5 text-xs">
             <Paperclip className="w-4 h-4 text-[#D4AF37] shrink-0" />
             <span className="text-[#FAF7F2] truncate max-w-xs">
-              {note.fileName || 'Saved file attachment'}
+              {note.fileName || t.inbox.attachmentLabel}
             </span>
             <button
               type="button"
@@ -439,12 +436,11 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
               className="inline-flex items-center gap-1 text-[#FDE68A] hover:underline cursor-pointer shrink-0"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span>Open</span>
+              <span>{t.savedNotes.openFileAction}</span>
             </button>
           </div>
         )}
 
-        {/* Note Text or Isolated Inline Editor */}
         {isEditing ? (
           <div className="space-y-2">
             <textarea
@@ -463,7 +459,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
                 }}
                 className="rounded-lg border border-white/10 bg-[#0B0608] px-3 py-1.5 text-xs text-[#C7B7B2] hover:text-white cursor-pointer"
               >
-                Cancel
+                {t.common.cancel}
               </button>
               <button
                 type="button"
@@ -472,7 +468,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
                 className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-3.5 py-1.5 text-xs font-semibold text-white hover:brightness-110 cursor-pointer disabled:opacity-50"
               >
                 <Check className="w-3.5 h-3.5" />
-                <span>{savingEditId === note.id ? 'Saving...' : 'Save Changes'}</span>
+                <span>{savingEditId === note.id ? t.savedNotes.saving : t.savedNotes.saveChanges}</span>
               </button>
             </div>
           </div>
@@ -489,7 +485,6 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
 
   return (
     <div className="max-w-5xl space-y-6">
-      {/* Header & Personal Note Composer */}
       <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
           <div className="flex items-center gap-3">
@@ -498,16 +493,18 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
             </div>
             <div>
               <h2 className="font-display text-lg font-semibold text-[#FAF7F2]">
-                Saved Messages &amp; Notes
+                {t.savedNotes.title}
               </h2>
-              <p className="text-xs text-[#9C8B86]">
-                Permanently store important customer messages, personal notes, images, and files in
-                your private workspace.
-              </p>
+              <p className="text-xs text-[#9C8B86]">{t.savedNotes.subtitle}</p>
             </div>
           </div>
           <div className="text-xs font-mono text-[#FDE68A] tabular-nums">
-            {savedNotes.length} Saved {savedNotes.length === 1 ? 'Note' : 'Notes'}
+            {tf(
+              savedNotes.length === 1
+                ? t.savedNotes.savedCountSingular
+                : t.savedNotes.savedCountPlural,
+              { count: savedNotes.length }
+            )}
           </div>
         </div>
 
@@ -522,7 +519,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
             rows={3}
             value={noteText}
             onChange={(e) => setNoteText(e.target.value)}
-            placeholder="Write a personal note, customer order reminder, address, or tracking code..."
+            placeholder={t.savedNotes.notePlaceholder}
             className="w-full rounded-xl border border-white/10 bg-[#0B0608] px-4 py-3 text-sm text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
           />
 
@@ -535,7 +532,10 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
                   <Paperclip className="w-4 h-4 shrink-0" />
                 )}
                 <span className="truncate">
-                  Attached ({pendingAttachment.contentType}): {pendingAttachment.fileName}
+                  {tf(t.savedNotes.attachedLabel, {
+                    type: pendingAttachment.contentType,
+                    name: pendingAttachment.fileName,
+                  })}
                 </span>
               </div>
               <button
@@ -571,7 +571,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs font-medium text-[#D4AF37] hover:border-[#D4AF37]/50 cursor-pointer disabled:opacity-50"
               >
                 <ImageIcon className="w-3.5 h-3.5" />
-                <span>{uploading ? 'Uploading...' : 'Add Image'}</span>
+                <span>{uploading ? t.savedNotes.uploading : t.savedNotes.attachImage}</span>
               </button>
 
               <button
@@ -581,7 +581,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs font-medium text-[#D4AF37] hover:border-[#D4AF37]/50 cursor-pointer disabled:opacity-50"
               >
                 <Paperclip className="w-3.5 h-3.5" />
-                <span>Add File</span>
+                <span>{t.savedNotes.attachFile}</span>
               </button>
 
               <label className="inline-flex items-center gap-2 rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs text-[#C7B7B2] cursor-pointer">
@@ -591,7 +591,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
                   onChange={(e) => setPinOnCreate(e.target.checked)}
                   className="w-3.5 h-3.5 accent-[#D4AF37] cursor-pointer"
                 />
-                <span>Pin note</span>
+                <span>{t.savedNotes.pinNoteCheck}</span>
               </label>
             </div>
 
@@ -601,7 +601,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
               className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2 text-xs font-semibold text-white hover:brightness-110 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Send className="w-3.5 h-3.5" />
-              <span>{creating ? 'Saving...' : 'Save Note'}</span>
+              <span>{creating ? t.savedNotes.saving : t.savedNotes.saveNote}</span>
             </button>
           </div>
         </form>
@@ -615,7 +615,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search saved notes, customer names, files..."
+            placeholder={t.savedNotes.searchPlaceholder}
             className="w-full rounded-lg border border-white/10 bg-[#0B0608] pl-9 pr-3 py-2 text-xs text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
           />
         </div>
@@ -633,14 +633,14 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
               }`}
             >
               {plat === 'all'
-                ? 'All'
+                ? t.savedNotes.allPlatforms
                 : plat === 'telegram'
-                ? 'Telegram'
+                ? t.common.telegram
                 : plat === 'viber'
-                ? 'Viber'
+                ? t.common.viber
                 : plat === 'facebook'
-                ? 'Facebook'
-                : 'Personal'}
+                ? t.common.facebook
+                : t.common.personal}
             </button>
           ))}
         </div>
@@ -650,7 +650,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
           onChange={(e) => setCustomerFilter(e.target.value)}
           className="rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs text-[#FAF7F2] focus:border-[#D4AF37] focus:outline-none"
         >
-          <option value="all">All Customers</option>
+          <option value="all">{t.savedNotes.allCustomers}</option>
           {customerFilterOptions.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
@@ -664,12 +664,10 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
         <div className="rounded-2xl border border-white/10 bg-[#140A0D] p-10 text-center space-y-2">
           <Bookmark className="w-8 h-8 text-[#D4AF37]/50 mx-auto" />
           <p className="text-sm font-medium text-[#FAF7F2]">
-            {savedNotes.length === 0 ? 'No saved messages or notes yet' : 'No matching notes found'}
+            {savedNotes.length === 0 ? t.savedNotes.emptyTitle : t.savedNotes.emptyNoMatchTitle}
           </p>
           <p className="text-xs text-[#9C8B86] max-w-md mx-auto">
-            {savedNotes.length === 0
-              ? 'Save individual customer messages directly from Inbox or create personal notes, images, and files above.'
-              : 'Try adjusting your search query or platform/customer filter.'}
+            {savedNotes.length === 0 ? t.savedNotes.emptyDesc : t.savedNotes.emptyNoMatchDesc}
           </p>
         </div>
       ) : (
@@ -678,7 +676,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
             <section className="space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#FDE68A] uppercase tracking-wider px-1">
                 <Pin className="w-3.5 h-3.5" />
-                <span>Pinned Notes ({pinnedNotes.length})</span>
+                <span>{tf(t.savedNotes.pinnedSection, { count: pinnedNotes.length })}</span>
               </div>
               <div className="space-y-3">{pinnedNotes.map(renderNoteCard)}</div>
             </section>
@@ -688,7 +686,7 @@ export const SavedNotesPage: React.FC<SavedNotesPageProps> = ({ onNavigate }) =>
             <section className="space-y-3">
               {pinnedNotes.length > 0 && (
                 <div className="text-xs font-semibold text-[#9C8B86] uppercase tracking-wider px-1">
-                  All Notes ({regularNotes.length})
+                  {tf(t.savedNotes.allNotesSection, { count: regularNotes.length })}
                 </div>
               )}
               <div className="space-y-3">{regularNotes.map(renderNoteCard)}</div>

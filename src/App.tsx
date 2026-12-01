@@ -22,6 +22,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { StoreProvider, useStore } from './context/StoreContext';
+import { LanguageProvider, LanguageSwitcher, useLanguage } from './context/LanguageContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginGate } from './components/LoginGate';
 import { MaintenanceView } from './components/MaintenanceView';
@@ -41,22 +42,21 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import type { NavSection } from './types';
 
-const BASE_NAV_ITEMS: Array<{
+const BASE_NAV_CONFIG: Array<{
   id: NavSection;
-  label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'inbox', label: 'Inbox', icon: MessageSquare },
-  { id: 'saved_notes', label: 'Saved Notes', icon: Bookmark },
-  { id: 'broadcast', label: 'Broadcast', icon: Send },
-  { id: 'bots', label: 'Bot Management', icon: Bot },
-  { id: 'channels', label: 'Channel Settings', icon: Sliders },
-  { id: 'flows', label: 'Flow Builder', icon: GitBranch },
-  { id: 'customers', label: 'Customers', icon: Users },
-  { id: 'billing', label: 'Payments & Plans', icon: CreditCard },
-  { id: 'notifications', label: 'Notification Settings', icon: Bell },
-  { id: 'settings', label: 'General Settings', icon: Settings },
+  { id: 'dashboard', icon: LayoutDashboard },
+  { id: 'inbox', icon: MessageSquare },
+  { id: 'saved_notes', icon: Bookmark },
+  { id: 'broadcast', icon: Send },
+  { id: 'bots', icon: Bot },
+  { id: 'channels', icon: Sliders },
+  { id: 'flows', icon: GitBranch },
+  { id: 'customers', icon: Users },
+  { id: 'billing', icon: CreditCard },
+  { id: 'notifications', icon: Bell },
+  { id: 'settings', icon: Settings },
 ];
 
 const AppShell: React.FC = () => {
@@ -78,6 +78,7 @@ const AppShell: React.FC = () => {
     settings,
     wsConnected,
   } = useStore();
+  const { t, tf } = useLanguage();
 
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
   const [inboxCustomerId, setInboxCustomerId] = useState<string | null>(null);
@@ -153,21 +154,25 @@ const AppShell: React.FC = () => {
   }, [navigateTo]);
 
   const navItems = useMemo(() => {
-    if (!isAdmin) return BASE_NAV_ITEMS;
+    const list = BASE_NAV_CONFIG.map((item) => ({
+      ...item,
+      label: t.nav[item.id],
+    }));
+    if (!isAdmin) return list;
     return [
-      ...BASE_NAV_ITEMS,
-      { id: 'admin' as NavSection, label: 'Admin Panel', icon: ShieldCheck },
+      ...list,
+      { id: 'admin' as NavSection, label: t.nav.admin, icon: ShieldCheck },
     ];
-  }, [isAdmin]);
+  }, [isAdmin, t]);
 
   if (!authReady || (user && !profileReady)) {
     return (
       <div className="min-h-screen bg-[#0B0608] text-[#FAF7F2] flex flex-col items-center justify-center p-6">
-        <div className="h-12 w-12 rounded-2xl bg-gradient-to-br from-[#991B1B] to-[#D4AF37] flex items-center justify-center font-display font-bold text-base text-white mb-4">
+        <div className="w-[72px] h-[72px] rounded-[22px] bg-gradient-to-br from-[#991B1B] to-[#D4AF37] flex items-center justify-center font-display font-bold text-2xl text-white mb-4 shadow-lg">
           FB
         </div>
-        <p className="text-sm font-medium text-[#FDE68A]">FOREVER BOT</p>
-        <p className="text-xs text-[#9C8B86] mt-1">Loading secure workspace session...</p>
+        <p className="text-sm font-medium text-[#FDE68A]">{t.common.brandName}</p>
+        <p className="text-xs text-[#9C8B86] mt-1">{t.app.loadingSession}</p>
       </div>
     );
   }
@@ -193,25 +198,32 @@ const AppShell: React.FC = () => {
   const activeNavMeta = navItems.find((n) => n.id === resolvedNav) || navItems[0];
 
   const subscriptionLabel = subscriptionStatus.isAdmin
-    ? 'Admin · Unlimited'
+    ? t.subscription.adminUnlimited
     : subscriptionStatus.isUnlimited
-    ? 'Lifetime Active'
+    ? t.subscription.lifetimeActive
     : subscriptionStatus.active
-    ? `Active · ${subscriptionStatus.daysRemaining}d left`
+    ? tf(t.subscription.activeDaysLeft, { days: subscriptionStatus.daysRemaining })
     : subscriptionStatus.isPendingActivation
-    ? 'Pending Activation'
-    : 'Expired · Bot Toggle Only';
+    ? t.subscription.pendingActivation
+    : t.subscription.expiredBotOnly;
+
+  const subscriptionLockReason =
+    subscriptionStatus.reasonCode === 'pending_activation'
+      ? t.subscription.pendingActivationReason
+      : subscriptionStatus.reasonCode === 'expired'
+      ? t.subscription.expiredReason
+      : subscriptionStatus.reason;
 
   return (
     <div className="min-h-screen bg-[#0B0608] text-[#FAF7F2] flex">
-      {/* Desktop Sidebar */}
+      {/* Desktop Sidebar (preserves exact h-9 w-9 sidebar FB badge) */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col border-r border-[#D4AF37]/20 bg-[#11080B] shrink-0">
         <div className="h-16 px-5 flex items-center gap-3 border-b border-[#D4AF37]/20">
           <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#991B1B] to-[#D4AF37] flex items-center justify-center font-display font-bold text-sm text-white shrink-0">
             FB
           </div>
           <span className="font-display text-base font-bold tracking-tight bg-gradient-to-r from-[#FAF7F2] via-[#FDE68A] to-[#D4AF37] bg-clip-text text-transparent whitespace-nowrap">
-            {settings.platformName || 'FOREVER BOT'}
+            {settings.platformName || t.common.brandName}
           </span>
         </div>
 
@@ -258,7 +270,7 @@ const AppShell: React.FC = () => {
               {subscriptionLabel}
             </p>
             <p className="text-[11px] text-[#7D6C67] mt-0.5">
-              {wsConnected ? 'Live Sync Connected' : 'Sync Reconnecting'}
+              {wsConnected ? t.app.liveSyncConnected : t.app.syncReconnecting}
             </p>
           </div>
           <button
@@ -267,7 +279,7 @@ const AppShell: React.FC = () => {
             className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs text-[#C7B7B2] hover:text-white hover:border-[#D4AF37]/40 transition cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Sign Out</span>
+            <span>{t.app.signOut}</span>
           </button>
         </div>
       </aside>
@@ -282,7 +294,7 @@ const AppShell: React.FC = () => {
           <div className="relative w-72 max-w-[85vw] bg-[#11080B] border-r border-[#D4AF37]/25 flex flex-col h-full z-10">
             <div className="h-14 px-4 flex items-center justify-between border-b border-white/10">
               <span className="font-display text-base font-bold text-[#FDE68A]">
-                {settings.platformName || 'FOREVER BOT'}
+                {settings.platformName || t.common.brandName}
               </span>
               <button
                 type="button"
@@ -320,7 +332,8 @@ const AppShell: React.FC = () => {
                 );
               })}
             </nav>
-            <div className="p-4 border-t border-white/10 text-xs space-y-2">
+            <div className="p-4 border-t border-white/10 text-xs space-y-2.5">
+              <LanguageSwitcher compact className="w-full justify-between" />
               <p className="text-[#FAF7F2] font-medium truncate">{user.email}</p>
               <p
                 className={`text-[11px] tabular-nums ${
@@ -335,7 +348,7 @@ const AppShell: React.FC = () => {
                 className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs text-[#C7B7B2]"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>Sign Out</span>
+                <span>{t.app.signOut}</span>
               </button>
             </div>
           </div>
@@ -348,16 +361,14 @@ const AppShell: React.FC = () => {
           <div className="px-4 sm:px-6 py-2 bg-amber-950/75 border-b border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
             <div className="flex items-center gap-2">
               <Wrench className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              <span>
-                Website Maintenance Mode is currently ACTIVE — User dashboard and User APIs are blocked.
-              </span>
+              <span>{t.app.maintenanceActiveBanner}</span>
             </div>
             <button
               type="button"
               onClick={() => navigateTo('admin')}
               className="rounded-md border border-amber-300/40 bg-[#0B0608] px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-900/40 cursor-pointer whitespace-nowrap"
             >
-              Manage Maintenance
+              {t.app.manageMaintenance}
             </button>
           </div>
         )}
@@ -367,7 +378,7 @@ const AppShell: React.FC = () => {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open menu"
+              aria-label={t.app.openMenu}
               className="lg:hidden p-2 rounded-lg border border-white/10 text-[#FDE68A]"
             >
               <Menu className="w-4 h-4" />
@@ -377,13 +388,17 @@ const AppShell: React.FC = () => {
             </h1>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="hidden sm:block">
+              <LanguageSwitcher compact />
+            </div>
+
             <PWAInstallButton />
 
             <button
               type="button"
               onClick={() => setRenewalModalOpen(true)}
-              className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer tabular-nums ${
+              className={`hidden md:inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition cursor-pointer tabular-nums ${
                 subscriptionStatus.active
                   ? 'border-[#D4AF37]/30 bg-[#1B0D12] text-[#FDE68A]'
                   : 'border-red-500/50 bg-red-950/60 text-red-200'
@@ -413,10 +428,10 @@ const AppShell: React.FC = () => {
               )}
               <span>
                 {!settings.soundEnabled
-                  ? 'Sound Off'
+                  ? t.app.soundOff
                   : audioUnlocked
-                  ? 'Alerts Active'
-                  : 'Enable Sound'}
+                  ? t.app.alertsActive
+                  : t.app.enableSound}
               </span>
             </button>
           </div>
@@ -432,11 +447,11 @@ const AppShell: React.FC = () => {
                 <div className="space-y-1">
                   <p className="text-xs sm:text-sm font-semibold text-[#FAF7F2]">
                     {subscriptionStatus.isPendingActivation
-                      ? 'Account Waiting for Day Activation'
-                      : 'Subscription Expired — Bot Reply & Broadcast Paused'}
+                      ? t.app.pendingActivationTitle
+                      : t.app.expiredBannerTitle}
                   </p>
                   <p className="text-xs text-[#E5D5CF] leading-relaxed">
-                    {subscriptionStatus.reason}
+                    {subscriptionLockReason}
                   </p>
                 </div>
               </div>
@@ -446,14 +461,14 @@ const AppShell: React.FC = () => {
                   onClick={() => navigateTo('bots')}
                   className="rounded-lg border border-[#D4AF37]/40 bg-[#0B0608] px-3 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer whitespace-nowrap"
                 >
-                  Manage Bots (Allowed)
+                  {t.app.manageBotsAllowed}
                 </button>
                 <button
                   type="button"
                   onClick={() => navigateTo('billing')}
                   className="rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-3.5 py-2 text-xs font-semibold text-white hover:brightness-110 cursor-pointer whitespace-nowrap"
                 >
-                  Submit Payment &amp; Renew
+                  {t.app.submitPaymentRenew}
                 </button>
               </div>
             </div>
@@ -530,7 +545,7 @@ const AppShell: React.FC = () => {
 
             <div className="rounded-xl border border-white/10 bg-[#0B0608] p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
-                <span className="text-[#9C8B86]">Account: </span>
+                <span className="text-[#9C8B86]">{t.app.accountLabel} </span>
                 <span className="text-[#FAF7F2] font-medium">{user.email}</span>
               </div>
               <span
@@ -564,7 +579,12 @@ const AppShell: React.FC = () => {
                       {plan.priceText}
                     </p>
                     <p className="text-[11px] text-[#9C8B86] tabular-nums">
-                      {plan.durationDays} Days · {vMax} Viber + {tMax} TG + {fbMax} FB
+                      {tf(t.app.planDaysSummary, {
+                        days: plan.durationDays,
+                        v: vMax,
+                        t: tMax,
+                        fb: fbMax,
+                      })}
                     </p>
                     <p className="text-xs text-[#C7B7B2] leading-relaxed">{plan.features}</p>
                   </div>
@@ -582,7 +602,7 @@ const AppShell: React.FC = () => {
                 }}
                 className="rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2 text-xs font-semibold text-white hover:brightness-110 cursor-pointer whitespace-nowrap"
               >
-                Go to Payments &amp; Plans
+                {t.app.goToBilling}
               </button>
             </div>
           </div>
@@ -595,9 +615,11 @@ const AppShell: React.FC = () => {
 export default function App() {
   return (
     <ErrorBoundary>
-      <StoreProvider>
-        <AppShell />
-      </StoreProvider>
+      <LanguageProvider>
+        <StoreProvider>
+          <AppShell />
+        </StoreProvider>
+      </LanguageProvider>
     </ErrorBoundary>
   );
 }

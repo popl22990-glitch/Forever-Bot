@@ -8,6 +8,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useLanguage } from '../context/LanguageContext';
 import type { NavSection, Platform } from '../types';
 
 interface CustomersPageProps {
@@ -16,6 +17,7 @@ interface CustomersPageProps {
 
 export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
   const { bots, customers, renameCustomer } = useStore();
+  const { t, tf, locale } = useLanguage();
 
   const [search, setSearch] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | Platform>('all');
@@ -50,11 +52,9 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
       <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-lg font-semibold text-[#FAF7F2]">
-            Customer Directory ({customers.length})
+            {tf(t.customers.title, { count: customers.length })}
           </h2>
-          <p className="text-xs text-[#9C8B86]">
-            Real Viber, Telegram, and Facebook Page Messenger customers persisted permanently. Display names can be customized without altering original platform IDs.
-          </p>
+          <p className="text-xs text-[#9C8B86]">{t.customers.subtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -64,7 +64,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name or platform ID..."
+              placeholder={t.customers.searchPlaceholder}
               className="rounded-lg border border-white/10 bg-[#0B0608] pl-9 pr-3 py-2 text-xs text-white placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
             />
           </div>
@@ -74,10 +74,10 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
             onChange={(e) => setPlatformFilter(e.target.value as 'all' | Platform)}
             className="rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs text-white"
           >
-            <option value="all">All Platforms</option>
-            <option value="viber">Viber</option>
-            <option value="telegram">Telegram</option>
-            <option value="facebook">Facebook</option>
+            <option value="all">{t.customers.allPlatforms}</option>
+            <option value="viber">{t.common.viber}</option>
+            <option value="telegram">{t.common.telegram}</option>
+            <option value="facebook">{t.common.facebook}</option>
           </select>
 
           <select
@@ -85,7 +85,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
             onChange={(e) => setBotFilter(e.target.value)}
             className="rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs text-white"
           >
-            <option value="all">All Bots</option>
+            <option value="all">{t.customers.allBots}</option>
             {bots.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name}
@@ -99,22 +99,20 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
         {filtered.length === 0 ? (
           <div className="p-12 text-center space-y-2">
             <Users className="w-9 h-9 text-[#D4AF37]/40 mx-auto" />
-            <p className="text-sm font-medium text-[#FAF7F2]">No customer records found</p>
-            <p className="text-xs text-[#9C8B86]">
-              Real customers appear automatically when users contact or message your connected Viber, Telegram, or Facebook Page channels.
-            </p>
+            <p className="text-sm font-medium text-[#FAF7F2]">{t.customers.emptyTitle}</p>
+            <p className="text-xs text-[#9C8B86]">{t.customers.emptyDesc}</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-white/10 text-[#9C8B86] bg-[#0F0709]">
-                  <th className="py-3 px-4 font-medium">Display Name</th>
-                  <th className="py-3 px-4 font-medium">Original Platform ID</th>
-                  <th className="py-3 px-4 font-medium">Platform & Bot</th>
-                  <th className="py-3 px-4 font-medium">Last Message</th>
-                  <th className="py-3 px-4 font-medium">First Contact</th>
-                  <th className="py-3 px-4 font-medium text-right">Action</th>
+                  <th className="py-3 px-4 font-medium">{t.customers.nameCol}</th>
+                  <th className="py-3 px-4 font-medium">{t.customers.platformIdCol}</th>
+                  <th className="py-3 px-4 font-medium">{t.customers.platformBotCol}</th>
+                  <th className="py-3 px-4 font-medium">{t.customers.lastMessageCol}</th>
+                  <th className="py-3 px-4 font-medium">{t.customers.firstContactCol}</th>
+                  <th className="py-3 px-4 font-medium text-right">{t.customers.actionCol}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
@@ -160,7 +158,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
                                 setEditingId(cust.id);
                                 setDraftName(cust.displayName);
                               }}
-                              title="Edit customer display name"
+                              title={t.customers.editNameTitle}
                               className="text-[#D4AF37] hover:text-[#FDE68A] cursor-pointer"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
@@ -169,7 +167,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
                         )}
                         {cust.platformName && cust.platformName !== cust.displayName && (
                           <p className="text-[11px] text-[#7D6C67]">
-                            Original: {cust.platformName}
+                            {t.customers.originalPrefix} {cust.platformName}
                           </p>
                         )}
                       </td>
@@ -178,19 +176,19 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
                       </td>
                       <td className="py-3 px-4 text-[#C7B7B2]">
                         {cust.platform === 'viber'
-                          ? 'Viber'
+                          ? t.common.viber
                           : cust.platform === 'facebook'
-                          ? 'Facebook'
-                          : 'Telegram'}{' '}
+                          ? t.common.facebook
+                          : t.common.telegram}{' '}
                         · {bot?.name || cust.botId}
                       </td>
                       <td className="py-3 px-4 text-[#D6C7C2] max-w-xs truncate">
-                        {cust.lastMessageText || '—'}
+                        {cust.lastMessageText || t.common.na}
                       </td>
                       <td className="py-3 px-4 font-mono text-[#9C8B86] tabular-nums">
                         {cust.firstContactAt
-                          ? new Date(cust.firstContactAt).toLocaleDateString()
-                          : '—'}
+                          ? new Date(cust.firstContactAt).toLocaleDateString(locale)
+                          : t.common.na}
                       </td>
                       <td className="py-3 px-4 text-right">
                         <button
@@ -199,7 +197,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({ onNavigate }) => {
                           className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/35 px-3 py-1.5 text-xs text-[#FDE68A] hover:bg-white/5 cursor-pointer"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
-                          Open Chat
+                          {t.customers.openChatBtn}
                         </button>
                       </td>
                     </tr>

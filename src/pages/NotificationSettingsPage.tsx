@@ -18,6 +18,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useLanguage } from '../context/LanguageContext';
 import {
   audioNotifier,
   type FacebookTone,
@@ -28,6 +29,7 @@ import { getFcmBrowserSupport, type FcmSupportResult } from '../lib/fcmClient';
 import type { ViberSubscriberNotificationTarget } from '../types';
 
 export const NotificationSettingsPage: React.FC = () => {
+  const { t, tf, locale } = useLanguage();
   const {
     bots,
     settings,
@@ -149,7 +151,7 @@ export const NotificationSettingsPage: React.FC = () => {
         settings.volume,
         settings.telegramTone
       );
-      setSavedNotice('Browser audio unlocked and ready for live alerts.');
+      setSavedNotice(t.notifications.audioSavedMsg);
     }
   };
 
@@ -163,7 +165,7 @@ export const NotificationSettingsPage: React.FC = () => {
         : settings.telegramTone;
     const ok = await audioNotifier.playNotification(platform, settings.volume, tone);
     if (!ok) {
-      setSavedNotice('Click "Enable Sound" first so your browser allows audio playback.');
+      setSavedNotice(t.notifications.autoplayWarning);
     }
   };
 
@@ -175,10 +177,10 @@ export const NotificationSettingsPage: React.FC = () => {
         await saveSettings({ browserNotificationsEnabled: true });
         await audioNotifier.sendBrowserNotification(
           'ForeverBot',
-          'Browser notifications are now active for incoming Viber, Telegram, and Facebook Messenger messages.'
+          t.notifications.audioSavedMsg
         );
       } else {
-        setSavedNotice(`Browser permission state: ${perm}`);
+        setSavedNotice(`${t.notifications.browserPermStatus} ${perm}`);
       }
     } else {
       await saveSettings({ browserNotificationsEnabled: false });
@@ -216,12 +218,12 @@ export const NotificationSettingsPage: React.FC = () => {
       });
       setChannelNotice({
         tone: 'emerald',
-        text: 'Real-time background notification settings saved permanently.',
+        text: t.notifications.savedSuccessMsg,
       });
     } catch (err) {
       setChannelNotice({
         tone: 'rose',
-        text: err instanceof Error ? err.message : 'Failed to save notification settings.',
+        text: err instanceof Error ? err.message : t.common.error,
       });
     } finally {
       setSavingConfig(false);
@@ -401,10 +403,10 @@ export const NotificationSettingsPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
           <div>
             <h2 className="font-display text-lg font-semibold text-[#FAF7F2]">
-              Audio & Unread Notification Settings
+              {t.notifications.audioCardTitle}
             </h2>
             <p className="text-xs text-[#9C8B86] mt-0.5 tabular-nums">
-              Current unread messages across all bots:{' '}
+              {t.notifications.unreadAcrossBots}{' '}
               <strong className="text-[#FDE68A]">{totalUnread}</strong>
             </p>
           </div>
@@ -419,18 +421,14 @@ export const NotificationSettingsPage: React.FC = () => {
             }`}
           >
             <Volume2 className="w-4 h-4" />
-            {audioUnlocked ? 'Audio Engine Unlocked' : 'Enable Sound'}
+            {audioUnlocked ? t.notifications.audioUnlockedBtn : t.notifications.enableAudioLabel}
           </button>
         </div>
 
         {!audioUnlocked && (
           <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-xs text-amber-200 flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 shrink-0" />
-            <span>
-              Modern browsers restrict autoplay until you interact with the page. Click{' '}
-              <strong>Enable Sound</strong> above to guarantee loud audio alerts when new customer
-              messages arrive.
-            </span>
+            <span>{t.notifications.autoplayWarning}</span>
           </div>
         )}
 
@@ -451,8 +449,10 @@ export const NotificationSettingsPage: React.FC = () => {
                 <VolumeX className="w-5 h-5 text-[#9C8B86]" />
               )}
               <div>
-                <p className="text-sm font-medium text-[#FAF7F2]">Sound Alerts</p>
-                <p className="text-xs text-[#9C8B86]">Play loud alert on incoming messages</p>
+                <p className="text-sm font-medium text-[#FAF7F2]">
+                  {t.notifications.soundAlertsLabel}
+                </p>
+                <p className="text-xs text-[#9C8B86]">{t.notifications.soundAlertsSub}</p>
               </div>
             </div>
             <input
@@ -465,7 +465,7 @@ export const NotificationSettingsPage: React.FC = () => {
 
           <div className="rounded-xl border border-white/10 bg-[#0B0608] p-4 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-[#FAF7F2]">Master Volume</span>
+              <span className="font-medium text-[#FAF7F2]">{t.notifications.volumeLabel}</span>
               <span className="font-mono text-[#FDE68A] tabular-nums">{settings.volume}%</span>
             </div>
             <input
@@ -484,7 +484,7 @@ export const NotificationSettingsPage: React.FC = () => {
           <div className="rounded-xl border border-[#D4AF37]/25 bg-[#0B0608] p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold text-[#FAF7F2]">
-                Viber Notification Sound
+                {t.notifications.viberToneLabel}
               </h3>
               <button
                 type="button"
@@ -492,7 +492,7 @@ export const NotificationSettingsPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-2.5 py-1.5 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer shrink-0"
               >
                 <Play className="w-3.5 h-3.5" />
-                Test
+                {t.notifications.testToneBtn}
               </button>
             </div>
             <select
@@ -500,16 +500,16 @@ export const NotificationSettingsPage: React.FC = () => {
               onChange={(e) => saveSettings({ viberTone: e.target.value as ViberTone })}
               className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white"
             >
-              <option value="royal_chime">Royal Chime (Bright Ascending Triad)</option>
-              <option value="crimson_bell">Crimson Bell (Resonant Double Bell)</option>
-              <option value="crystal_ping">Crystal Ping (High Octave Alert)</option>
+              <option value="royal_chime">{t.notifications.toneRoyal}</option>
+              <option value="crimson_bell">{t.notifications.toneWarm}</option>
+              <option value="crystal_ping">{t.notifications.toneCrystal}</option>
             </select>
           </div>
 
           <div className="rounded-xl border border-[#D4AF37]/25 bg-[#0B0608] p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold text-[#FAF7F2]">
-                Telegram Notification Sound
+                {t.notifications.telegramToneLabel}
               </h3>
               <button
                 type="button"
@@ -517,7 +517,7 @@ export const NotificationSettingsPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-2.5 py-1.5 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer shrink-0"
               >
                 <Play className="w-3.5 h-3.5" />
-                Test
+                {t.notifications.testToneBtn}
               </button>
             </div>
             <select
@@ -525,16 +525,16 @@ export const NotificationSettingsPage: React.FC = () => {
               onChange={(e) => saveSettings({ telegramTone: e.target.value as TelegramTone })}
               className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white"
             >
-              <option value="gold_pulse">Gold Pulse (Crisp Dual-Tone Arpeggio)</option>
-              <option value="velvet_chord">Velvet Chord (Rich 3-Note Alert)</option>
-              <option value="sharp_alert">Sharp Alert (Urgent Triple Signal)</option>
+              <option value="gold_pulse">{t.notifications.toneRoyal}</option>
+              <option value="velvet_chord">{t.notifications.toneWarm}</option>
+              <option value="sharp_alert">{t.notifications.toneCrystal}</option>
             </select>
           </div>
 
           <div className="rounded-xl border border-[#1877F2]/35 bg-[#0B0608] p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold text-[#FAF7F2]">
-                Facebook Messenger Sound
+                {t.notifications.facebookToneLabel}
               </h3>
               <button
                 type="button"
@@ -542,7 +542,7 @@ export const NotificationSettingsPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#1877F2]/50 px-2.5 py-1.5 text-xs font-medium text-[#93C5FD] hover:bg-white/5 cursor-pointer shrink-0"
               >
                 <Play className="w-3.5 h-3.5" />
-                Test
+                {t.notifications.testToneBtn}
               </button>
             </div>
             <select
@@ -550,9 +550,9 @@ export const NotificationSettingsPage: React.FC = () => {
               onChange={(e) => saveSettings({ facebookTone: e.target.value as FacebookTone })}
               className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white"
             >
-              <option value="messenger_pop">Messenger Pop (Crisp Dual Pop)</option>
-              <option value="royal_duo">Royal Duo (Warm Two-Note Signal)</option>
-              <option value="amber_chime">Amber Chime (Bright Three-Note Triad)</option>
+              <option value="messenger_pop">{t.notifications.toneCrystal}</option>
+              <option value="royal_duo">{t.notifications.toneWarm}</option>
+              <option value="amber_chime">{t.notifications.toneRoyal}</option>
             </select>
           </div>
         </div>
@@ -562,9 +562,12 @@ export const NotificationSettingsPage: React.FC = () => {
           <div className="flex items-center gap-3">
             <Bell className="w-5 h-5 text-[#D4AF37]" />
             <div>
-              <p className="text-sm font-medium text-[#FAF7F2]">Browser Desktop Notifications</p>
+              <p className="text-sm font-medium text-[#FAF7F2]">
+                {t.notifications.browserNotifLabel}
+              </p>
               <p className="text-xs text-[#9C8B86]">
-                Permission: <span className="font-mono text-[#C7B7B2]">{browserPerm}</span>
+                {t.notifications.browserPermStatus}{' '}
+                <span className="font-mono text-[#C7B7B2]">{browserPerm}</span>
               </p>
             </div>
           </div>
@@ -574,8 +577,8 @@ export const NotificationSettingsPage: React.FC = () => {
             className="rounded-lg border border-[#D4AF37]/40 px-4 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer"
           >
             {settings.browserNotificationsEnabled
-              ? 'Disable Browser Alerts'
-              : 'Enable Browser Alerts'}
+              ? t.notifications.disableBrowserAlertsBtn
+              : t.notifications.requestBrowserPerm}
           </button>
         </div>
       </div>
@@ -585,11 +588,10 @@ export const NotificationSettingsPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
           <div>
             <h2 className="font-display text-lg font-semibold text-[#FAF7F2]">
-              Real-Time Background &amp; Mobile Notifications
+              {t.notifications.realtimeTitle}
             </h2>
             <p className="text-xs text-[#9C8B86] mt-0.5 leading-relaxed">
-              Receive instant alerts on Telegram, Viber, and Android lock screens whenever real
-              customers message any connected bot — even when the website tab is closed.
+              {t.notifications.realtimeSubtitle}
             </p>
           </div>
 
@@ -601,7 +603,7 @@ export const NotificationSettingsPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B0608] px-3 py-2 text-xs font-medium text-[#C7B7B2] hover:text-white cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span>Refresh Status</span>
+              <span>{t.notifications.refreshStatusBtn}</span>
             </button>
 
             <button
@@ -611,7 +613,9 @@ export const NotificationSettingsPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#1B0D12] px-3.5 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer disabled:opacity-50"
             >
               <Send className="w-3.5 h-3.5" />
-              <span>{testingChannel === 'all' ? 'Testing...' : 'Test Notification'}</span>
+              <span>
+                {testingChannel === 'all' ? t.notifications.testingBtn : t.notifications.testBtn}
+              </span>
             </button>
 
             <button
@@ -621,7 +625,9 @@ export const NotificationSettingsPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2 text-xs font-semibold text-white hover:brightness-110 cursor-pointer disabled:opacity-50"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>{savingConfig ? 'Saving...' : 'Save Settings'}</span>
+              <span>
+                {savingConfig ? t.notifications.savingBtn : t.notifications.saveSettingsBtn}
+              </span>
             </button>
           </div>
         </div>
@@ -630,7 +636,9 @@ export const NotificationSettingsPage: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div className="rounded-xl border border-white/10 bg-[#0B0608] p-4 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#FAF7F2]">Telegram Status</span>
+              <span className="text-xs font-semibold text-[#FAF7F2]">
+                {t.notifications.tgStatusLabel}
+              </span>
               <span
                 className={`text-[11px] font-mono font-semibold ${
                   tgBlockedByAdmin
@@ -643,25 +651,24 @@ export const NotificationSettingsPage: React.FC = () => {
                 }`}
               >
                 {tgPausedGlobal
-                  ? 'Paused Globally'
+                  ? t.notifications.pausedGloballyStatus
                   : tgBlockedByUser
-                  ? 'Disabled by Admin'
+                  ? t.notifications.disabledByAdminStatus
                   : tgConnected
-                  ? 'Connected'
+                  ? t.common.connected
                   : notificationStatus?.telegram.enabled
-                  ? 'Needs Setup'
-                  : 'Off'}
+                  ? t.notifications.needsSetupStatus
+                  : t.common.off}
               </span>
             </div>
             <p className="text-[11px] text-[#9C8B86] leading-relaxed">
-              {notificationStatus?.telegram.detail ||
-                'Link your personal Telegram account to receive customer message alerts.'}
+              {notificationStatus?.telegram.detail || t.notifications.tgChannelDesc}
             </p>
             {(notificationStatus?.telegram.sentCount || 0) > 0 && (
               <p className="text-[10px] font-mono text-[#7D6C67] tabular-nums">
-                Delivered: {notificationStatus?.telegram.sentCount}
+                {t.notifications.deliveredPrefix} {notificationStatus?.telegram.sentCount}
                 {notificationStatus?.telegram.lastSentAt
-                  ? ` · Last: ${new Date(notificationStatus.telegram.lastSentAt).toLocaleString()}`
+                  ? ` · ${new Date(notificationStatus.telegram.lastSentAt).toLocaleString(locale)}`
                   : ''}
               </p>
             )}
@@ -669,7 +676,9 @@ export const NotificationSettingsPage: React.FC = () => {
 
           <div className="rounded-xl border border-white/10 bg-[#0B0608] p-4 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#FAF7F2]">Viber Status</span>
+              <span className="text-xs font-semibold text-[#FAF7F2]">
+                {t.notifications.viberStatusLabel}
+              </span>
               <span
                 className={`text-[11px] font-mono font-semibold ${
                   viberConnected
@@ -680,21 +689,22 @@ export const NotificationSettingsPage: React.FC = () => {
                 }`}
               >
                 {viberConnected
-                  ? `Connected (${notificationStatus?.viber.subscriberCount || 0})`
+                  ? `${t.common.connected} (${notificationStatus?.viber.subscriberCount || 0})`
                   : notificationStatus?.viber.enabled
-                  ? 'Needs Subscriber'
-                  : 'Off'}
+                  ? t.notifications.needsSubscriberStatus
+                  : t.common.off}
               </span>
             </div>
             <p className="text-[11px] text-[#9C8B86] leading-relaxed">
-              {notificationStatus?.viber.detail ||
-                'Select or link an authorized Viber subscriber to receive alerts.'}
+              {notificationStatus?.viber.detail || t.notifications.viberChannelDesc}
             </p>
           </div>
 
           <div className="rounded-xl border border-white/10 bg-[#0B0608] p-4 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#FAF7F2]">Android Push (FCM)</span>
+              <span className="text-xs font-semibold text-[#FAF7F2]">
+                {t.notifications.fcmStatusLabel}
+              </span>
               <span
                 className={`text-[11px] font-mono font-semibold ${
                   fcmReady
@@ -705,15 +715,16 @@ export const NotificationSettingsPage: React.FC = () => {
                 }`}
               >
                 {fcmReady
-                  ? `Ready (${notificationStatus?.fcm.registeredDevices || 0} device)`
+                  ? tf(t.notifications.readyDevicesStatus, {
+                      count: notificationStatus?.fcm.registeredDevices || 0,
+                    })
                   : notificationStatus?.fcm.enabled
-                  ? 'Setup Required'
-                  : 'Off'}
+                  ? t.notifications.setupRequiredStatus
+                  : t.common.off}
               </span>
             </div>
             <p className="text-[11px] text-[#9C8B86] leading-relaxed">
-              {notificationStatus?.fcm.detail ||
-                'Register Android or desktop browsers for background & lock-screen push alerts.'}
+              {notificationStatus?.fcm.detail || t.notifications.androidPushDesc}
             </p>
           </div>
         </div>
@@ -743,13 +754,16 @@ export const NotificationSettingsPage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-semibold text-[#FDE68A]">
-                  {linkCodeBox.channel === 'telegram' ? 'Telegram' : 'Viber'} Personal Link Code (
-                  {linkCodeBox.botName})
+                  {tf(t.notifications.linkCodeTitle, {
+                    channel:
+                      linkCodeBox.channel === 'telegram' ? t.common.telegram : t.common.viber,
+                    bot: linkCodeBox.botName,
+                  })}
                 </p>
                 <p className="text-[11px] text-[#C7B7B2] mt-0.5">
                   {linkCodeBox.channel === 'telegram'
-                    ? 'Open your Telegram bot and press Start or send the command below from your personal Telegram account.'
-                    : 'Send this exact message from your personal Viber account to your connected Viber bot.'}
+                    ? t.notifications.tgLinkInstruction
+                    : t.notifications.viberLinkInstruction}
                 </p>
               </div>
               <button
@@ -758,7 +772,7 @@ export const NotificationSettingsPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#0B0608] px-3 py-1.5 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>Check Connection</span>
+                <span>{t.notifications.checkConnectionBtn}</span>
               </button>
             </div>
 
@@ -776,7 +790,7 @@ export const NotificationSettingsPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B0608] px-3 py-2 text-xs text-white hover:border-[#D4AF37]/50 cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" />
-                <span>{copiedLinkCmd ? 'Copied' : 'Copy'}</span>
+                <span>{copiedLinkCmd ? t.common.copied : t.common.copy}</span>
               </button>
               {linkCodeBox.deepLinkUrl && (
                 <a
@@ -786,7 +800,7 @@ export const NotificationSettingsPage: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-3.5 py-2 text-xs font-semibold text-white hover:brightness-110"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open Bot</span>
+                  <span>{t.notifications.openBotLink}</span>
                 </a>
               )}
             </div>
@@ -802,12 +816,9 @@ export const NotificationSettingsPage: React.FC = () => {
               </div>
               <div>
                 <h3 className="font-display text-sm font-semibold text-[#FAF7F2]">
-                  Telegram Owner Notification
+                  {t.notifications.tgChannelTitle}
                 </h3>
-                <p className="text-xs text-[#9C8B86]">
-                  Sends customer name, message preview, bot name, time &amp; direct chat link to
-                  your personal Telegram. Supports all Telegram bots.
-                </p>
+                <p className="text-xs text-[#9C8B86]">{t.notifications.tgChannelDesc}</p>
               </div>
             </div>
 
@@ -819,7 +830,11 @@ export const NotificationSettingsPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-3 py-1.5 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Play className="w-3.5 h-3.5" />
-                <span>{testingChannel === 'telegram' ? 'Sending...' : 'Test Telegram'}</span>
+                <span>
+                  {testingChannel === 'telegram'
+                    ? t.notifications.testingBtn
+                    : t.notifications.testBtn}
+                </span>
               </button>
               <label
                 className={`inline-flex items-center gap-2 text-xs font-medium text-[#FAF7F2] ${
@@ -833,7 +848,13 @@ export const NotificationSettingsPage: React.FC = () => {
                   onChange={(e) => setTgEnabled(e.target.checked)}
                   className="w-4 h-4 accent-[#D4AF37] cursor-pointer disabled:cursor-not-allowed"
                 />
-                <span>{tgBlockedByAdmin ? 'LOCKED' : tgEnabled ? 'ON' : 'OFF'}</span>
+                <span>
+                  {tgBlockedByAdmin
+                    ? t.notifications.lockedBadge
+                    : tgEnabled
+                    ? t.common.on
+                    : t.common.off}
+                </span>
               </label>
             </div>
           </div>
@@ -843,15 +864,15 @@ export const NotificationSettingsPage: React.FC = () => {
               <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
               <span>
                 {tgPausedGlobal
-                  ? 'Telegram Owner Notification feature is currently paused globally by the Administrator (Admin မှ တစ်ကမ္ဘာလုံးအတွက် ခေတ္တပိတ်ထားပါသည်)။'
-                  : 'Telegram Owner Notification access for your account has been disabled by the Administrator (သင့်အကောင့်အတွက် Admin မှ ပိတ်ထားပါသည်)။'}
+                  ? t.notifications.adminPausedGloballyWarn
+                  : t.notifications.adminDisabledUserWarn}
               </span>
             </div>
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="text-xs text-[#C7B7B2]">Delivery Telegram Bot</label>
+              <label className="text-xs text-[#C7B7B2]">{t.notifications.deliveryTgBotLabel}</label>
               <select
                 value={tgBotId}
                 disabled={tgBlockedByAdmin}
@@ -859,7 +880,7 @@ export const NotificationSettingsPage: React.FC = () => {
                 className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white focus:border-[#D4AF37] focus:outline-none disabled:opacity-50"
               >
                 {telegramBots.length === 0 ? (
-                  <option value="">No Telegram bots connected yet</option>
+                  <option value="">{t.notifications.noTgBotsOption}</option>
                 ) : (
                   telegramBots.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -873,7 +894,7 @@ export const NotificationSettingsPage: React.FC = () => {
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="text-xs text-[#C7B7B2]">
-                  Personal Telegram Chat ID {tgUsername ? `(${tgUsername})` : ''}
+                  {t.notifications.linkedChatIdLabel} {tgUsername ? `(${tgUsername})` : ''}
                 </label>
                 {telegramBots.length > 0 && (
                   <button
@@ -883,7 +904,7 @@ export const NotificationSettingsPage: React.FC = () => {
                     className="inline-flex items-center gap-1 text-[11px] text-[#FDE68A] hover:underline cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <Link2 className="w-3 h-3" />
-                    <span>Link My Telegram</span>
+                    <span>{t.notifications.linkMyTgBtn}</span>
                   </button>
                 )}
               </div>
@@ -892,7 +913,7 @@ export const NotificationSettingsPage: React.FC = () => {
                 value={tgChatId}
                 disabled={tgBlockedByAdmin}
                 onChange={(e) => setTgChatId(e.target.value)}
-                placeholder="e.g. 5123456789 (or click Link My Telegram)"
+                placeholder={t.notifications.chatIdPlaceholder}
                 className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white font-mono placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none disabled:opacity-50"
               />
             </div>
@@ -908,12 +929,9 @@ export const NotificationSettingsPage: React.FC = () => {
               </div>
               <div>
                 <h3 className="font-display text-sm font-semibold text-[#FAF7F2]">
-                  Viber Owner &amp; Authorized Subscriber Notification
+                  {t.notifications.viberChannelTitle}
                 </h3>
-                <p className="text-xs text-[#9C8B86]">
-                  Sends incoming customer message alerts to your personal Viber or multiple
-                  authorized staff subscribers across connected Viber bots.
-                </p>
+                <p className="text-xs text-[#9C8B86]">{t.notifications.viberChannelDesc}</p>
               </div>
             </div>
 
@@ -925,7 +943,11 @@ export const NotificationSettingsPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-3 py-1.5 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer disabled:opacity-50"
               >
                 <Play className="w-3.5 h-3.5" />
-                <span>{testingChannel === 'viber' ? 'Sending...' : 'Test Viber'}</span>
+                <span>
+                  {testingChannel === 'viber'
+                    ? t.notifications.testingBtn
+                    : t.notifications.testBtn}
+                </span>
               </button>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-[#FAF7F2] cursor-pointer">
                 <input
@@ -934,7 +956,7 @@ export const NotificationSettingsPage: React.FC = () => {
                   onChange={(e) => setViberEnabled(e.target.checked)}
                   className="w-4 h-4 accent-[#D4AF37] cursor-pointer"
                 />
-                <span>{viberEnabled ? 'ON' : 'OFF'}</span>
+                <span>{viberEnabled ? t.common.on : t.common.off}</span>
               </label>
             </div>
           </div>
@@ -942,7 +964,9 @@ export const NotificationSettingsPage: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label className="text-xs text-[#C7B7B2]">Viber Bot Channel</label>
+                <label className="text-xs text-[#C7B7B2]">
+                  {t.notifications.viberBotChannelLabel}
+                </label>
                 {viberBots.length > 0 && (
                   <button
                     type="button"
@@ -950,7 +974,7 @@ export const NotificationSettingsPage: React.FC = () => {
                     className="inline-flex items-center gap-1 text-[11px] text-[#FDE68A] hover:underline cursor-pointer"
                   >
                     <Link2 className="w-3 h-3" />
-                    <span>Link My Viber</span>
+                    <span>{t.notifications.linkMyViberBtn}</span>
                   </button>
                 )}
               </div>
@@ -960,7 +984,7 @@ export const NotificationSettingsPage: React.FC = () => {
                 className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white focus:border-[#D4AF37] focus:outline-none"
               >
                 {viberBots.length === 0 ? (
-                  <option value="">No Viber bots connected yet</option>
+                  <option value="">{t.notifications.noViberBotsOption}</option>
                 ) : (
                   viberBots.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -972,12 +996,14 @@ export const NotificationSettingsPage: React.FC = () => {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs text-[#C7B7B2]">Viber Subscriber ID</label>
+              <label className="text-xs text-[#C7B7B2]">
+                {t.notifications.addViberSubPlaceholder}
+              </label>
               <input
                 type="text"
                 value={manualViberId}
                 onChange={(e) => setManualViberId(e.target.value)}
-                placeholder="Viber user ID (or click Link My Viber)"
+                placeholder={t.notifications.addViberSubPlaceholder}
                 className="w-full rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white font-mono placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
               />
             </div>
@@ -987,7 +1013,7 @@ export const NotificationSettingsPage: React.FC = () => {
                 type="text"
                 value={manualViberLabel}
                 onChange={(e) => setManualViberLabel(e.target.value)}
-                placeholder="Label (e.g. Owner)"
+                placeholder={t.notifications.viberSubLabelPlaceholder}
                 className="flex-1 min-w-0 rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
               />
               <button
@@ -998,7 +1024,7 @@ export const NotificationSettingsPage: React.FC = () => {
                 className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/40 bg-[#140A0D] px-3 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add</span>
+                <span>{t.notifications.addSubscriberBtn}</span>
               </button>
             </div>
           </div>
@@ -1006,13 +1032,10 @@ export const NotificationSettingsPage: React.FC = () => {
           {/* Authorized Viber Subscribers */}
           <div className="space-y-2">
             <p className="text-[11px] font-medium text-[#9C8B86]">
-              Authorized Viber Alert Recipients ({viberSubscribers.length})
+              {tf(t.notifications.authorizedSubs, { count: viberSubscribers.length })}
             </p>
             {viberSubscribers.length === 0 ? (
-              <p className="text-xs text-[#7D6C67]">
-                No authorized Viber subscribers added yet. Click &quot;Link My Viber&quot; above
-                or select a discovered subscriber below.
-              </p>
+              <p className="text-xs text-[#7D6C67]">{t.notifications.noViberSubs}</p>
             ) : (
               <div className="space-y-1.5">
                 {viberSubscribers.map((sub) => {
@@ -1024,7 +1047,7 @@ export const NotificationSettingsPage: React.FC = () => {
                     >
                       <div className="min-w-0">
                         <span className="font-medium text-[#FAF7F2]">
-                          {sub.label || 'Authorized Subscriber'}
+                          {sub.label || t.common.personal}
                         </span>
                         <span className="text-[#9C8B86] mx-2">·</span>
                         <span className="text-[#FDE68A]">{botObj?.name || sub.botId}</span>
@@ -1037,7 +1060,7 @@ export const NotificationSettingsPage: React.FC = () => {
                         onClick={() =>
                           handleRemoveViberSubscriber(sub.botId, sub.subscriberId)
                         }
-                        aria-label="Remove Viber subscriber"
+                        aria-label={t.common.remove}
                         className="text-rose-300 hover:text-rose-200 p-1 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1053,7 +1076,7 @@ export const NotificationSettingsPage: React.FC = () => {
           {knownViberSubscribers.length > 0 && (
             <div className="pt-2 border-t border-white/10 space-y-2">
               <p className="text-[11px] font-medium text-[#9C8B86]">
-                Recently Seen Real Viber Subscribers (click to authorize for alerts)
+                {t.notifications.recentViberSubs}
               </p>
               <div className="flex flex-wrap gap-2">
                 {knownViberSubscribers.map((k) => {
@@ -1101,12 +1124,9 @@ export const NotificationSettingsPage: React.FC = () => {
               </div>
               <div>
                 <h3 className="font-display text-sm font-semibold text-[#FAF7F2]">
-                  Android Push Notification (Firebase Cloud Messaging)
+                  {t.notifications.androidPushTitle}
                 </h3>
-                <p className="text-xs text-[#9C8B86]">
-                  Delivers background push notifications when the app is closed or screen is locked.
-                  Clicking opens the exact customer chat. Supports multiple devices.
-                </p>
+                <p className="text-xs text-[#9C8B86]">{t.notifications.androidPushDesc}</p>
               </div>
             </div>
 
@@ -1118,7 +1138,11 @@ export const NotificationSettingsPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-3 py-1.5 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer disabled:opacity-50"
               >
                 <Play className="w-3.5 h-3.5" />
-                <span>{testingChannel === 'fcm' ? 'Sending...' : 'Test Android Push'}</span>
+                <span>
+                  {testingChannel === 'fcm'
+                    ? t.notifications.testingBtn
+                    : t.notifications.testAndroidPushBtn}
+                </span>
               </button>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-[#FAF7F2] cursor-pointer">
                 <input
@@ -1127,7 +1151,7 @@ export const NotificationSettingsPage: React.FC = () => {
                   onChange={(e) => setFcmEnabled(e.target.checked)}
                   className="w-4 h-4 accent-[#D4AF37] cursor-pointer"
                 />
-                <span>{fcmEnabled ? 'ON' : 'OFF'}</span>
+                <span>{fcmEnabled ? t.common.on : t.common.off}</span>
               </label>
             </div>
           </div>
@@ -1135,19 +1159,13 @@ export const NotificationSettingsPage: React.FC = () => {
           {/* Readiness & Setup Details */}
           {(!fcmSupport?.vapidConfigured || !notificationStatus?.fcm.serverReady) && (
             <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-200 space-y-1">
-              <p className="font-semibold text-[#FDE68A]">FCM Configuration Check</p>
-              {!fcmSupport?.vapidConfigured && (
-                <p>
-                  • Client Push Key missing: Set <code className="font-mono">VITE_FIREBASE_VAPID_KEY</code>{' '}
-                  in your environment variables (Firebase Console → Project Settings → Cloud
-                  Messaging → Web Push certificates).
-                </p>
-              )}
+              <p className="font-semibold text-[#FDE68A]">{t.notifications.fcmCheckTitle}</p>
+              {!fcmSupport?.vapidConfigured && <p>• {t.notifications.vapidMissingHint}</p>}
               {notificationStatus && !notificationStatus.fcm.serverReady && (
-                <p>• Server Sender: {notificationStatus.fcm.detail}</p>
+                <p>• {notificationStatus.fcm.detail}</p>
               )}
               {fcmSupport && !fcmSupport.supported && fcmSupport.reason && (
-                <p>• Browser Support: {fcmSupport.reason}</p>
+                <p>• {fcmSupport.reason}</p>
               )}
             </div>
           )}
@@ -1158,7 +1176,7 @@ export const NotificationSettingsPage: React.FC = () => {
               type="text"
               value={deviceLabel}
               onChange={(e) => setDeviceLabel(e.target.value)}
-              placeholder="Device Name (e.g. Samsung S24 / Work Chrome)"
+              placeholder={t.notifications.deviceNamePlaceholder}
               className="flex-1 min-w-[200px] rounded-lg border border-white/10 bg-[#140A0D] px-3 py-2 text-xs text-white placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
             />
             <button
@@ -1169,7 +1187,9 @@ export const NotificationSettingsPage: React.FC = () => {
             >
               <Smartphone className="w-3.5 h-3.5" />
               <span>
-                {fcmRegistering ? 'Registering...' : 'Enable Push on This Device'}
+                {fcmRegistering
+                  ? t.notifications.registeringBtn
+                  : t.notifications.enablePushBtn}
               </span>
             </button>
           </div>
@@ -1177,13 +1197,10 @@ export const NotificationSettingsPage: React.FC = () => {
           {/* Registered Devices List */}
           <div className="space-y-2">
             <p className="text-[11px] font-medium text-[#9C8B86] tabular-nums">
-              Registered Devices ({fcmDevices.length})
+              {tf(t.notifications.registeredDevices, { count: fcmDevices.length })}
             </p>
             {fcmDevices.length === 0 ? (
-              <p className="text-xs text-[#7D6C67]">
-                No devices registered yet. Open ForeverBot on your Android phone (or Chrome) and
-                click &quot;Enable Push on This Device&quot;.
-              </p>
+              <p className="text-xs text-[#7D6C67]">{t.notifications.noDevicesYet}</p>
             ) : (
               <div className="space-y-1.5">
                 {fcmDevices.map((dev) => (
@@ -1199,14 +1216,14 @@ export const NotificationSettingsPage: React.FC = () => {
                         </span>
                       </p>
                       <p className="text-[11px] font-mono text-[#7D6C67] truncate">
-                        Token: {dev.tokenMasked} · Last active:{' '}
-                        {new Date(dev.lastActiveAt).toLocaleString()}
+                        {t.notifications.tokenMaskedPrefix} {dev.tokenMasked} ·{' '}
+                        {new Date(dev.lastActiveAt).toLocaleString(locale)}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleRemoveDevice(dev.id)}
-                      aria-label="Remove registered device"
+                      aria-label={t.notifications.removeDeviceBtn}
                       className="text-rose-300 hover:text-rose-200 p-1.5 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

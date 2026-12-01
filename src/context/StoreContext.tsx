@@ -129,9 +129,13 @@ interface StoreContextValue {
   toastAlerts: ToastAlertItem[];
   sessionRevokedNotice: string;
   clearSessionRevokedNotice: () => void;
+  unverifiedEmail: string;
+  clearUnverifiedEmail: () => void;
   dismissToastAlert: (id: string) => void;
   bots: BotRecord[];
   customers: CustomerRecord[];
+  customerAliasMap: Record<string, string[]>;
+  resolveCanonicalCustomerId: (customerId: string) => string;
   messages: MessageRecord[];
   broadcasts: BroadcastRecord[];
   flows: FlowRecord[];
@@ -333,9 +337,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [adminAuditLogs, setAdminAuditLogs] = useState<AdminAuditLogRecord[]>([]);
   const [toastAlerts, setToastAlerts] = useState<ToastAlertItem[]>([]);
   const [sessionRevokedNotice, setSessionRevokedNotice] = useState('');
+  const [unverifiedEmail, setUnverifiedEmail] = useState('');
 
   const [bots, setBots] = useState<BotRecord[]>([]);
-  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [rawCustomers, setRawCustomers] = useState<CustomerRecord[]>([]);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [broadcasts, setBroadcasts] = useState<BroadcastRecord[]>([]);
   const [flows, setFlows] = useState<FlowRecord[]>([]);
@@ -355,6 +360,143 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [adminTelegramNotifications, setAdminTelegramNotifications] =
     useState<AdminTelegramNotificationOverview | null>(null);
 
+  const { customers, customerAliasMap, rawToCanonicalMap } = useMemo(() => {
+    const botsByPlatform = new Map<Platform, BotRecord[]>();
+    const activeBotById = new Map<string, BotRecord>();
+    for (const b of bots) {
+      activeBotById.set(b.id, b);
+      const list = botsByPlatform.get(b.platform) || [];
+      list.push(b);
+      botsByPlatform.set(b.platform, list);
+    }
+
+    const primaryBotForPlatform = (plat: Platform): BotRecord | undefined => {
+      const list = botsByPlatform.get(plat) || [];
+      return list.find((b) => b.status === 'connected') || list[0];
+    };
+
+    const userGroups = new Map<string, CustomerRecord[]>();
+    for (const c of rawCustomers) {
+      const gk = `${c.platform}:${c.platformUserId}`;
+      const arr = userGroups.get(gk) || [];
+      arr.push(c);
+      userGroups.set(gk, arr);
+    }
+
+    const canonicalList: CustomerRecord[] = [];
+    const aliasMap: Record<string, string[]> = {};
+    const reverseMap: Record<string, string> = {};
+
+    for (const group of userGroups.values()) {
+      const plat = group[0].platform;
+      const platformBots = botsByPlatform.get(plat) || [];
+      const fallbackBot = primaryBotForPlatform(plat);
+
+      const buckets = new Map<string, { targetBot?: BotRecord; docs: CustomerRecord[] }>();
+      for (const c of group) {
+        const matchedBot = activeBotById.get(c.botId);
+        let bucketKey: string;
+        let targetBot: BotRecord | undefined;
+        if (matchedBot) {
+          const canonBotKey = matchedBot.botPlatformId || matchedBot.id;
+          bucketKey = `active:${canonBotKey}`;
+          targetBot =
+            platformBots.find(
+              (b) => (b.botPlatformId || b.id) === canonBotKey && b.status === 'connected'
+            ) || matchedBot;
+        } else if (fallbackBot) {
+          const canonBotKey = fallbackBot.botPlatformId || fallbackBot.id;
+          bucketKey = `active:${canonBotKey}`;
+          targetBot = fallbackBot;
+        } else {
+          bucketKey = 'orphaned:single';
+          targetBot = undefined;
+        }
+        const entry = buckets.get(bucketKey) || { targetBot, docs: [] };
+        if (!entry.targetBot && targetBot) entry.targetBot = targetBot;
+        entry.docs.push(c);
+        buckets.set(bucketKey, entry);
+      }
+
+      for (const bucket of buckets.values()) {
+        const docs = [...bucket.docs].sort((a, b) => {
+          const aActive = bucket.targetBot && a.botId === bucket.targetBot.id ? 1 : 0;
+          const bActive = bucket.targetBot && b.botId === bucket.targetBot.id ? 1 : 0;
+          if (aActive !== bActive) return bActive - aActive;
+          return (b.lastMessageAt || b.firstContactAt || '').localeCompare(
+            a.lastMessageAt || a.firstContactAt || ''
+          );
+        });
+
+        const primary = docs[0];
+        let latestMsgDoc = primary;
+        let earliestContact = primary.firstContactAt || '';
+        let latestIncoming = primary.lastIncomingAt || '';
+        let bestAvatar = primary.avatarUrl || '';
+        let bestUsername = primary.username || '';
+        let bestPlatformName = primary.platformName || '';
+        let customDisplayName =
+          primary.displayName && primary.displayName !== primary.platformName
+            ? primary.displayName
+            : '';
+        let totalUnread = 0;
+
+        for (const d of docs) {
+          totalUnread += Math.max(0, Number(d.unreadCount || 0));
+          if ((d.lastMessageAt || '') > (latestMsgDoc.lastMessageAt || '')) {
+            latestMsgDoc = d;
+          }
+          if (d.firstContactAt && (!earliestContact || d.firstContactAt < earliestContact)) {
+            earliestContact = d.firstContactAt;
+          }
+          if (d.lastIncomingAt && (!latestIncoming || d.lastIncomingAt > latestIncoming)) {
+            latestIncoming = d.lastIncomingAt;
+          }
+          if (!bestAvatar && d.avatarUrl) bestAvatar = d.avatarUrl;
+          if (!bestUsername && d.username) bestUsername = d.username;
+          if (!bestPlatformName && d.platformName) bestPlatformName = d.platformName;
+          if (!customDisplayName && d.displayName && d.displayName !== d.platformName) {
+            customDisplayName = d.displayName;
+          }
+        }
+
+        const canonical: CustomerRecord = {
+          ...primary,
+          botId: bucket.targetBot ? bucket.targetBot.id : primary.botId,
+          platformName: bestPlatformName || primary.displayName,
+          displayName: customDisplayName || bestPlatformName || primary.displayName,
+          avatarUrl: bestAvatar,
+          username: bestUsername,
+          isSubscribed: docs.some((d) => d.isSubscribed),
+          lastMessageText: latestMsgDoc.lastMessageText || primary.lastMessageText,
+          lastMessageAt: latestMsgDoc.lastMessageAt || primary.lastMessageAt,
+          lastIncomingAt: latestIncoming || undefined,
+          firstContactAt: earliestContact || primary.firstContactAt,
+          unreadCount: totalUnread,
+        };
+
+        const ids = docs.map((d) => d.id);
+        aliasMap[canonical.id] = ids;
+        for (const rawId of ids) {
+          reverseMap[rawId] = canonical.id;
+        }
+        canonicalList.push(canonical);
+      }
+    }
+
+    canonicalList.sort((a, b) =>
+      (b.lastMessageAt || b.firstContactAt || '').localeCompare(
+        a.lastMessageAt || a.firstContactAt || ''
+      )
+    );
+
+    return {
+      customers: canonicalList,
+      customerAliasMap: aliasMap,
+      rawToCanonicalMap: reverseMap,
+    };
+  }, [bots, rawCustomers]);
+
   const workspaceUid = user?.uid || '';
   const isSuperAdmin = user?.email?.toLowerCase() === SUPER_ADMIN_EMAIL;
   const isAdmin =
@@ -372,6 +514,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   settingsRef.current = settings;
   const customersRef = useRef(customers);
   customersRef.current = customers;
+  const rawCustomersRef = useRef(rawCustomers);
+  rawCustomersRef.current = rawCustomers;
+  const customerAliasMapRef = useRef(customerAliasMap);
+  customerAliasMapRef.current = customerAliasMap;
+  const rawToCanonicalMapRef = useRef(rawToCanonicalMap);
+  rawToCanonicalMapRef.current = rawToCanonicalMap;
   const botsRef = useRef(bots);
   botsRef.current = bots;
   const flowsRef = useRef(flows);
@@ -410,6 +558,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const clearSessionRevokedNotice = useCallback(() => {
     setSessionRevokedNotice('');
   }, []);
+
+  const clearUnverifiedEmail = useCallback(() => {
+    setUnverifiedEmail('');
+  }, []);
+
+  const resolveCanonicalCustomerId = useCallback(
+    (customerId: string) => rawToCanonicalMap[customerId] || customerId,
+    [rawToCanonicalMap]
+  );
 
   const unlockAudio = useCallback(async () => {
     const ok = await audioNotifier.unlockAudio();
@@ -483,9 +640,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
-  // Auth listener
+  // Auth listener (strictly blocks unverified email accounts from opening workspace)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
+      if (u && !u.emailVerified) {
+        const pendingEmail = u.email || '';
+        setUnverifiedEmail(pendingEmail);
+        setUser(null);
+        setAuthReady(true);
+        setUserProfile(null);
+        setHasAdminDoc(false);
+        setProfileReady(true);
+        firebaseSignOut(auth).catch(() => {});
+        return;
+      }
+
       setUser(u);
       setAuthReady(true);
       if (!u) {
@@ -503,7 +672,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setBots([]);
         setBotsLoaded(false);
         botsLoadedRef.current = false;
-        setCustomers([]);
+        setRawCustomers([]);
         setMessages([]);
         setBroadcasts([]);
         setFlows([]);
@@ -519,6 +688,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         initialPaymentsLoadedRef.current = false;
         prevPaymentStatusMapRef.current.clear();
       } else {
+        setUnverifiedEmail('');
         setSessionRevokedNotice('');
         setProfileReady(false);
       }
@@ -975,7 +1145,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const timestampIso = String(p.timestampIso || new Date().toISOString());
 
         const custRef = doc(db, 'customers', customerId);
-        const existingCustomer = customersRef.current.find((c) => c.id === customerId);
+        const existingCustomer = rawCustomersRef.current.find((c) => c.id === customerId);
 
         if (!existingCustomer) {
           const snap = await getDoc(custRef);
@@ -1135,7 +1305,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             a.lastMessageAt || a.firstContactAt || ''
           )
         );
-        setCustomers(list);
+        setRawCustomers(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'customers')
     );
@@ -1173,7 +1343,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     tone
                   );
                   if (settingsRef.current.browserNotificationsEnabled) {
-                    const cust = customersRef.current.find((c) => c.id === m.customerId);
+                    const canonicalId = rawToCanonicalMapRef.current[m.customerId] || m.customerId;
+                    const cust =
+                      customersRef.current.find((c) => c.id === canonicalId) ||
+                      rawCustomersRef.current.find((c) => c.id === m.customerId);
                     const pLabel =
                       m.platform === 'viber'
                         ? 'Viber'
@@ -1849,22 +2022,38 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const renameCustomer = useCallback(async (customerId: string, displayName: string) => {
     const clean = displayName.trim().slice(0, 160);
     if (!clean) return;
+    const canonicalId = rawToCanonicalMapRef.current[customerId] || customerId;
+    const targetIds = Array.from(
+      new Set([canonicalId, ...(customerAliasMapRef.current[canonicalId] || [customerId])])
+    );
     try {
-      await updateDoc(doc(db, 'customers', customerId), {
-        displayName: clean,
-        updatedAt: serverTimestamp(),
-      });
+      await Promise.all(
+        targetIds.map((id) =>
+          updateDoc(doc(db, 'customers', id), {
+            displayName: clean,
+            updatedAt: serverTimestamp(),
+          })
+        )
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `customers/${customerId}`);
     }
   }, []);
 
   const markCustomerRead = useCallback(async (customerId: string) => {
+    const canonicalId = rawToCanonicalMapRef.current[customerId] || customerId;
+    const targetIds = Array.from(
+      new Set([canonicalId, ...(customerAliasMapRef.current[canonicalId] || [customerId])])
+    );
     try {
-      await updateDoc(doc(db, 'customers', customerId), {
-        unreadCount: 0,
-        updatedAt: serverTimestamp(),
-      });
+      await Promise.all(
+        targetIds.map((id) =>
+          updateDoc(doc(db, 'customers', id), {
+            unreadCount: 0,
+            updatedAt: serverTimestamp(),
+          })
+        )
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `customers/${customerId}`);
     }
@@ -1873,11 +2062,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const saveMessage = useCallback(async (msg: MessageRecord) => {
     const uid = workspaceUidRef.current;
     if (!uid) throw new Error('Please sign in first.');
+    const canonicalId = rawToCanonicalMapRef.current[msg.customerId] || msg.customerId;
+    const targetIds = Array.from(
+      new Set([canonicalId, ...(customerAliasMapRef.current[canonicalId] || [msg.customerId])])
+    );
     try {
       await setDoc(doc(db, 'messages', msg.id), {
         id: msg.id,
         ownerUid: uid,
-        customerId: msg.customerId,
+        customerId: canonicalId,
         botId: msg.botId,
         platform: msg.platform,
         platformUserId: (msg.platformUserId || '').slice(0, 256),
@@ -1894,12 +2087,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         createdAt: serverTimestamp(),
       });
 
-      await updateDoc(doc(db, 'customers', msg.customerId), {
-        lastMessageText: (msg.text || `[${msg.messageType}]`).slice(0, 1900),
-        lastMessageAt: msg.timestampIso || new Date().toISOString(),
-        unreadCount: 0,
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      await Promise.all(
+        targetIds.map((id) =>
+          updateDoc(doc(db, 'customers', id), {
+            lastMessageText: (msg.text || `[${msg.messageType}]`).slice(0, 1900),
+            lastMessageAt: msg.timestampIso || new Date().toISOString(),
+            unreadCount: 0,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {})
+        )
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `messages/${msg.id}`);
     }
@@ -3142,9 +3339,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       toastAlerts,
       sessionRevokedNotice,
       clearSessionRevokedNotice,
+      unverifiedEmail,
+      clearUnverifiedEmail,
       dismissToastAlert,
       bots,
       customers,
+      customerAliasMap,
+      resolveCanonicalCustomerId,
       messages,
       broadcasts,
       flows,
@@ -3242,9 +3443,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       toastAlerts,
       sessionRevokedNotice,
       clearSessionRevokedNotice,
+      unverifiedEmail,
+      clearUnverifiedEmail,
       dismissToastAlert,
       bots,
       customers,
+      customerAliasMap,
+      resolveCanonicalCustomerId,
       messages,
       broadcasts,
       flows,

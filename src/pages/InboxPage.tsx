@@ -17,6 +17,7 @@ import {
   Bookmark,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useLanguage } from '../context/LanguageContext';
 import { authFetch, parseApiJson, resolveApiUrl } from '../lib/apiClient';
 import type { MessageRecord, MessageType, Platform } from '../types';
 
@@ -27,9 +28,12 @@ interface InboxPageProps {
 const PAGE_SIZE = 40;
 
 export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
+  const { t, tf, locale } = useLanguage();
   const {
     bots,
     customers,
+    customerAliasMap,
+    resolveCanonicalCustomerId,
     messages,
     subscriptionStatus,
     pricingConfig,
@@ -44,8 +48,15 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
     logError,
   } = useStore();
 
+  const subscriptionLockReason =
+    subscriptionStatus.reasonCode === 'pending_activation'
+      ? t.subscription.pendingActivationReason
+      : subscriptionStatus.reasonCode === 'expired'
+      ? t.subscription.expiredReason
+      : subscriptionStatus.reason;
+
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(
-    initialCustomerId || null
+    initialCustomerId ? resolveCanonicalCustomerId(initialCustomerId) : null
   );
   const [searchTerm, setSearchTerm] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | Platform>('all');
@@ -80,9 +91,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
 
   useEffect(() => {
     if (initialCustomerId) {
-      setSelectedCustomerId(initialCustomerId);
+      setSelectedCustomerId(resolveCanonicalCustomerId(initialCustomerId));
     }
-  }, [initialCustomerId]);
+  }, [initialCustomerId, resolveCanonicalCustomerId]);
 
   const filteredCustomers = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -101,10 +112,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
 
   const [fallbackBotId, setFallbackBotId] = useState<string>('');
 
-  const activeCustomer = useMemo(
-    () => customers.find((c) => c.id === selectedCustomerId) || null,
-    [customers, selectedCustomerId]
-  );
+  const activeCustomer = useMemo(() => {
+    if (!selectedCustomerId) return null;
+    const canonId = resolveCanonicalCustomerId(selectedCustomerId);
+    return customers.find((c) => c.id === canonId) || null;
+  }, [customers, selectedCustomerId, resolveCanonicalCustomerId]);
 
   const exactBot = useMemo(
     () => (activeCustomer ? bots.find((b) => b.id === activeCustomer.botId) || null : null),
@@ -132,8 +144,20 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
 
   const customerMessages = useMemo(() => {
     if (!activeCustomer) return [];
-    return messages.filter((m) => m.customerId === activeCustomer.id);
-  }, [messages, activeCustomer]);
+    const aliasSet = new Set<string>([
+      activeCustomer.id,
+      ...(customerAliasMap[activeCustomer.id] || []),
+    ]);
+    const seenIds = new Set<string>();
+    const list: MessageRecord[] = [];
+    for (const m of messages) {
+      if (!aliasSet.has(m.customerId) || seenIds.has(m.id)) continue;
+      seenIds.add(m.id);
+      list.push(m);
+    }
+    list.sort((a, b) => (a.timestampIso || '').localeCompare(b.timestampIso || ''));
+    return list;
+  }, [messages, activeCustomer, customerAliasMap]);
 
   const paginatedMessages = useMemo(() => {
     if (customerMessages.length <= visibleCount) return customerMessages;
@@ -178,7 +202,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
         setSavedNoteMsgId((prev) => (prev === msg.id ? null : prev));
       }, 2200);
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : 'Failed to save message to Saved Notes.');
+      setSendError(err instanceof Error ? err.message : t.auth.errGenericSignIn);
     } finally {
       setSavingNoteMsgId((prev) => (prev === msg.id ? null : prev));
     }
@@ -186,7 +210,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
 
   const triggerFilePicker = (type: MessageType) => {
     if (!subscriptionStatus.active) {
-      setSendError(subscriptionStatus.reason);
+      setSendError(subscriptionLockReason);
       return;
     }
     uploadTargetTypeRef.current = type;
@@ -224,7 +248,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
         error?: string;
       }>(res);
       if (!res.ok || !json.url) {
-        throw new Error(json.error || 'Upload failed');
+        throw new Error(json.error || t.inbox.failedUploadErr);
       }
       setPendingAttachment({
         messageType: uploadTargetTypeRef.current,
@@ -235,7 +259,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
         fileSize: json.fileSize || file.size,
       });
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : 'Failed to upload attachment.');
+      setSendError(err instanceof Error ? err.message : t.inbox.failedUploadErr);
     } finally {
       setUploading(false);
     }
@@ -244,33 +268,31 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
   const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCustomer) {
-      setSendError('Please select a customer conversation first.');
+      setSendError(t.inbox.selectFirstErr);
       return;
     }
     if (!subscriptionStatus.active) {
-      setSendError(subscriptionStatus.reason);
+      setSendError(subscriptionLockReason);
       return;
     }
     if (!activeBot) {
-      setSendError(
-        `No ${activeCustomer.platform} bot was found for this conversation (original bot ID: ${activeCustomer.botId}). Please connect a ${activeCustomer.platform} bot in Bot Management.`
-      );
+      setSendError(t.inbox.noBotErr);
       return;
     }
     if (!replyText.trim() && !pendingAttachment) {
-      setSendError('Please enter a message or attach a file before clicking Send.');
+      setSendError(t.inbox.emptyMsgErr);
       return;
     }
 
     if (activeBot.status !== 'connected') {
       setSendError(
-        `Bot "${activeBot.name}" is ${activeBot.status}. Connect the bot in Bot Management first.`
+        tf(t.inbox.botNotConnectedErr, { name: activeBot.name, status: activeBot.status })
       );
       return;
     }
 
     if (pendingAttachment && activeBot.permissions?.allowMedia === false) {
-      setSendError(`Media sending is disabled in "${activeBot.name}" permissions.`);
+      setSendError(tf(t.inbox.mediaDisabledErr, { name: activeBot.name }));
       return;
     }
 
@@ -352,12 +374,14 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
         } catch (saveErr) {
           console.warn('Message sent, but failed saving chat history to Firestore:', saveErr);
           setSendError(
-            'Message was delivered to the customer, but saving chat history encountered a database error.'
+            tf(t.inbox.historySaveWarn, {
+              detail: saveErr instanceof Error ? saveErr.message : t.common.error,
+            })
           );
         }
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to send reply';
+      const message = err instanceof Error ? err.message : t.auth.errGenericSignIn;
       setSendError(message);
     } finally {
       setSending(false);
@@ -380,7 +404,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search customer name or ID..."
+                placeholder={t.inbox.searchPlaceholder}
                 className="w-full rounded-lg border border-white/10 bg-[#0B0608] pl-9 pr-3 py-2 text-xs text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none"
               />
             </div>
@@ -395,14 +419,14 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                   await checkApiReachability();
                 } catch (err) {
                   setSyncError(
-                    err instanceof Error ? err.message : 'Failed to sync customer messages.'
+                    err instanceof Error ? err.message : t.auth.errGenericSignIn
                   );
                 } finally {
                   setSyncing(false);
                 }
               }}
-              title="Sync customer messages"
-              aria-label="Sync customer messages"
+              title={t.inbox.syncTitle}
+              aria-label={t.inbox.syncTitle}
               className="p-2 rounded-lg border border-white/10 bg-[#0B0608] text-[#FDE68A] hover:border-[#D4AF37]/50 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
@@ -414,9 +438,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
               <div className="flex items-start gap-2 min-w-0">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-400" />
                 <span className="leading-relaxed">
-                  {syncError ||
-                    apiStatusError ||
-                    'Backend API server is unreachable. Check Backend API Server URL in General Settings.'}
+                  {tf(t.inbox.backendUnreachable, {
+                    detail: syncError || apiStatusError || t.common.offline,
+                  })}
                 </span>
               </div>
               <button
@@ -424,7 +448,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                 onClick={() => void checkApiReachability()}
                 className="shrink-0 rounded border border-rose-400/40 px-2 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-900/40 cursor-pointer"
               >
-                Retry
+                {t.common.retry}
               </button>
             </div>
           )}
@@ -443,12 +467,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                   }`}
                 >
                   {plat === 'all'
-                    ? 'All'
+                    ? t.common.all
                     : plat === 'viber'
-                    ? 'Viber'
+                    ? t.common.viber
                     : plat === 'facebook'
-                    ? 'Facebook'
-                    : 'Telegram'}
+                    ? t.common.facebook
+                    : t.common.telegram}
                 </button>
               ))}
             </div>
@@ -458,7 +482,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
               onChange={(e) => setBotFilter(e.target.value)}
               className="flex-1 min-w-0 rounded-lg border border-white/10 bg-[#0B0608] px-2.5 py-1.5 text-xs text-[#FAF7F2] focus:border-[#D4AF37] focus:outline-none"
             >
-              <option value="all">All Channels</option>
+              <option value="all">{t.inbox.allChannels}</option>
               {bots.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}
@@ -472,9 +496,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
           {filteredCustomers.length === 0 ? (
             <div className="p-8 text-center space-y-2">
               <MessageSquare className="w-7 h-7 text-[#D4AF37]/50 mx-auto" />
-              <p className="text-xs font-medium text-[#FAF7F2]">No conversations yet</p>
+              <p className="text-xs font-medium text-[#FAF7F2]">{t.inbox.noConversations}</p>
               <p className="text-xs text-[#9C8B86]">
-                Real Viber, Telegram, and Facebook Page Messenger conversations appear here once customers message your connected channels.
+                {t.inbox.noConversationsDesc}
               </p>
             </div>
           ) : (
@@ -511,21 +535,21 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                       </p>
                       <p className="text-[11px] text-[#9C8B86] truncate">
                         {c.platform === 'viber'
-                          ? 'Viber'
+                          ? t.common.viber
                           : c.platform === 'facebook'
-                          ? 'Facebook'
-                          : 'Telegram'}{' '}
+                          ? t.common.facebook
+                          : t.common.telegram}{' '}
                         · {bot?.name || c.botId}
                       </p>
                       <p className="text-xs text-[#C7B7B2] truncate mt-1">
-                        {c.lastMessageText || 'No messages'}
+                        {c.lastMessageText || t.inbox.noMessages}
                       </p>
                     </div>
                   </div>
                   <div className="shrink-0 text-right space-y-1">
                     {c.lastMessageAt && (
                       <p className="text-[11px] font-mono text-[#7D6C67] tabular-nums">
-                        {new Date(c.lastMessageAt).toLocaleTimeString([], {
+                        {new Date(c.lastMessageAt).toLocaleTimeString(locale, {
                           hour: '2-digit',
                           minute: '2-digit',
                         })}
@@ -554,10 +578,10 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2">
             <MessageSquare className="w-10 h-10 text-[#D4AF37]/40" />
             <h3 className="font-display text-lg font-semibold text-[#FAF7F2]">
-              Select a Customer Conversation
+              {t.inbox.selectConversation}
             </h3>
             <p className="text-xs text-[#9C8B86] max-w-sm">
-              Choose a conversation from the left directory to view full message history, edit display names, and send real Viber, Telegram, or Facebook Messenger replies.
+              {t.inbox.selectConversationDesc}
             </p>
           </div>
         ) : (
@@ -570,7 +594,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                   onClick={() => setSelectedCustomerId(null)}
                   className="lg:hidden text-xs text-[#FDE68A] border border-[#D4AF37]/30 px-2.5 py-1 rounded-lg"
                 >
-                  Back
+                  {t.common.back}
                 </button>
                 {activeCustomer.avatarUrl ? (
                   <img
@@ -598,7 +622,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                       <button
                         type="button"
                         onClick={handleSaveName}
-                        aria-label="Save name"
+                        aria-label={t.common.save}
                         className="p-1.5 rounded bg-emerald-700/80 text-white hover:bg-emerald-600 cursor-pointer"
                       >
                         <Check className="w-3.5 h-3.5" />
@@ -606,7 +630,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                       <button
                         type="button"
                         onClick={() => setEditingName(false)}
-                        aria-label="Cancel rename"
+                        aria-label={t.common.cancel}
                         className="p-1.5 rounded bg-white/10 text-white hover:bg-white/20 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -623,7 +647,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                           setNameDraft(activeCustomer.displayName);
                           setEditingName(true);
                         }}
-                        title="Edit display name (preserves platform ID)"
+                        title={t.customers.editNameTitle}
                         className="text-[#D4AF37] hover:text-[#FDE68A] cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
@@ -634,10 +658,10 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#9C8B86] mt-0.5">
                     <span>
                       {activeCustomer.platform === 'viber'
-                        ? 'Viber'
+                        ? t.common.viber
                         : activeCustomer.platform === 'facebook'
-                        ? 'Facebook Page'
-                        : 'Telegram'}
+                        ? t.common.facebook
+                        : t.common.telegram}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>{activeBot?.name || activeCustomer.botId}</span>
@@ -649,7 +673,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     >
                       <span>ID: {activeCustomer.platformUserId}</span>
                       <Copy className="w-3 h-3" />
-                      {copiedId && <span className="text-emerald-400">Copied</span>}
+                      {copiedId && <span className="text-emerald-400">{t.common.copied}</span>}
                     </button>
                   </div>
                 </div>
@@ -668,8 +692,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                       }`}
                     >
                       {within24h
-                        ? `Meta 24h Window Active (${hrsLeft}h left)`
-                        : 'Meta 24h Reply Window Closed'}
+                        ? `${t.inbox.metaWindowActive} (${hrsLeft}h)`
+                        : t.inbox.metaWindowClosed}
                     </p>
                   );
                 })()}
@@ -677,9 +701,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                   <p className="text-[#FDE68A] font-mono">{activeCustomer.username}</p>
                 )}
                 <p>
-                  First contact:{' '}
+                  {t.inbox.firstContact}{' '}
                   {activeCustomer.firstContactAt
-                    ? new Date(activeCustomer.firstContactAt).toLocaleDateString()
+                    ? new Date(activeCustomer.firstContactAt).toLocaleDateString(locale)
                     : '—'}
                 </p>
               </div>
@@ -695,7 +719,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     className="inline-flex items-center gap-1.5 text-xs text-[#FDE68A] border border-[#D4AF37]/30 px-3 py-1.5 rounded-lg hover:bg-white/5 cursor-pointer"
                   >
                     <ChevronUp className="w-3.5 h-3.5" />
-                    Load earlier messages ({customerMessages.length - visibleCount} remaining)
+                    {tf(t.inbox.loadEarlier, { count: customerMessages.length - visibleCount })}
                   </button>
                 </div>
               )}
@@ -723,7 +747,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                         >
                           <img
                             src={resolveApiUrl(m.mediaUrl)}
-                            alt={m.fileName || 'Attachment'}
+                            alt={m.fileName || t.inbox.attachmentLabel}
                             referrerPolicy="no-referrer"
                             className="max-h-64 w-auto object-contain"
                           />
@@ -742,7 +766,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                           className="inline-flex items-center gap-2 text-xs text-[#FDE68A] underline"
                         >
                           <Paperclip className="w-3.5 h-3.5" />
-                          <span>{m.fileName || 'Download attachment'}</span>
+                          <span>{m.fileName || t.inbox.downloadAttachment}</span>
                         </a>
                       )}
 
@@ -761,7 +785,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                       <span aria-hidden="true">·</span>
                       <span>
                         {m.timestampIso
-                          ? new Date(m.timestampIso).toLocaleTimeString([], {
+                          ? new Date(m.timestampIso).toLocaleTimeString(locale, {
                               hour: '2-digit',
                               minute: '2-digit',
                             })
@@ -780,7 +804,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                         type="button"
                         disabled={savingNoteMsgId === m.id}
                         onClick={() => void handleSaveMessageToNotes(m)}
-                        title="Save this message to Saved Notes"
+                        title={t.inbox.saveNote}
                         className={`inline-flex items-center gap-1 transition cursor-pointer ${
                           savedNoteMsgId === m.id
                             ? 'text-emerald-400'
@@ -790,12 +814,14 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                         {savedNoteMsgId === m.id ? (
                           <>
                             <Check className="w-3 h-3" />
-                            <span>Saved</span>
+                            <span>{t.inbox.savedNote}</span>
                           </>
                         ) : (
                           <>
                             <Bookmark className="w-3 h-3" />
-                            <span>{savingNoteMsgId === m.id ? 'Saving...' : 'Save Note'}</span>
+                            <span>
+                              {savingNoteMsgId === m.id ? t.inbox.savingNote : t.inbox.saveNote}
+                            </span>
                           </>
                         )}
                       </button>
@@ -815,9 +841,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                 <div className="rounded-xl border border-red-500/40 bg-red-950/40 px-3.5 py-2.5 text-xs text-red-100 space-y-1.5">
                   <div className="flex items-center gap-2 font-semibold text-[#FDE68A]">
                     <Lock className="w-4 h-4 shrink-0 text-red-300" />
-                    <span>Bot Reply Locked — Subscription Expired / Pending</span>
+                    <span>{tf(t.inbox.replyLockedTitle, { reason: subscriptionLockReason })}</span>
                   </div>
-                  <p className="text-red-200/90 leading-relaxed">{subscriptionStatus.reason}</p>
+                  <p className="text-red-200/90 leading-relaxed">{subscriptionLockReason}</p>
                   <p className="text-[11px] text-[#FDE68A]/90">
                     {pricingConfig.contactText}
                     {pricingConfig.plans.length > 0 &&
@@ -834,8 +860,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
                     <span>
                       {activeBot
-                        ? `Original bot channel was replaced — replying via "${activeBot.name}".`
-                        : `Original ${activeCustomer.platform} bot (${activeCustomer.botId}) was removed. Connect a ${activeCustomer.platform} bot in Bot Management to reply.`}
+                        ? tf(t.inbox.originalBotReplaced, {
+                            name: activeCustomer.botId,
+                            active: activeBot.name,
+                          })
+                        : t.inbox.originalBotRemoved}
                     </span>
                   </div>
                   {samePlatformBots.length > 1 && (
@@ -857,9 +886,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
               {activeBot && activeBot.status !== 'connected' && (
                 <div className="rounded-lg border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
-                  <span>
-                    Bot &quot;{activeBot.name}&quot; is currently {activeBot.status}. Reconnect it in Bot Management before sending.
-                  </span>
+                  <span>{tf(t.inbox.botDisconnectedWarn, { name: activeBot.name })}</span>
                 </div>
               )}
 
@@ -870,9 +897,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                 return (
                   <div className="rounded-lg border border-amber-500/35 bg-amber-950/30 px-3 py-2 text-xs text-amber-200 flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
-                    <span>
-                      Meta Messenger 24-hour standard reply window has closed since this customer&apos;s last incoming message. Meta Graph API may reject standard replies until they message again.
-                    </span>
+                    <span>{t.inbox.meta24hWarning}</span>
                   </div>
                 );
               })()}
@@ -881,16 +906,14 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                 <div className="rounded-lg border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
-                    <span className="truncate">
-                      Backend API server unavailable — outgoing replies &amp; incoming sync may fail until reconnected (check General Settings → Backend API URL).
-                    </span>
+                    <span className="truncate">{t.inbox.apiUnavailableWarn}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => void checkApiReachability()}
                     className="shrink-0 rounded border border-amber-400/40 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-900/40 cursor-pointer"
                   >
-                    Retry
+                    {t.common.retry}
                   </button>
                 </div>
               )}
@@ -905,7 +928,10 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
               {pendingAttachment && (
                 <div className="flex items-center justify-between rounded-lg border border-[#D4AF37]/30 bg-[#0B0608] px-3 py-2 text-xs">
                   <span className="text-[#FDE68A] truncate">
-                    Attached ({pendingAttachment.messageType}): {pendingAttachment.fileName}
+                    {tf(t.inbox.attachedPrefix, {
+                      type: pendingAttachment.messageType,
+                      name: pendingAttachment.fileName,
+                    })}
                   </span>
                   <button
                     type="button"
@@ -930,8 +956,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     type="button"
                     disabled={!subscriptionStatus.active || uploading}
                     onClick={() => triggerFilePicker('image')}
-                    title="Attach image"
-                    aria-label="Attach image"
+                    title={t.inbox.attachImage}
+                    aria-label={t.inbox.attachImage}
                     className="p-2 sm:p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <ImageIcon className="w-4 h-4" />
@@ -940,8 +966,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     type="button"
                     disabled={!subscriptionStatus.active || uploading}
                     onClick={() => triggerFilePicker('audio')}
-                    title="Attach audio"
-                    aria-label="Attach audio"
+                    title={t.inbox.attachAudio}
+                    aria-label={t.inbox.attachAudio}
                     className="p-2 sm:p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Music className="w-4 h-4" />
@@ -950,8 +976,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     type="button"
                     disabled={!subscriptionStatus.active || uploading}
                     onClick={() => triggerFilePicker('file')}
-                    title="Attach file"
-                    aria-label="Attach file"
+                    title={t.inbox.attachFile}
+                    aria-label={t.inbox.attachFile}
                     className="p-2 sm:p-2.5 rounded-lg border border-white/10 bg-[#0B0608] text-[#D4AF37] hover:border-[#D4AF37]/50 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Paperclip className="w-4 h-4" />
@@ -972,10 +998,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     }}
                     placeholder={
                       !subscriptionStatus.active
-                        ? 'သက်တမ်းရက်ပြည့်သွားပါသဖြင့် စာပြန်၍မရတော့ပါ...'
+                        ? t.inbox.expiredPlaceholder
                         : uploading
-                        ? 'Uploading attachment...'
-                        : `Reply to ${activeCustomer.displayName} via ${activeCustomer.platform}...`
+                        ? t.inbox.uploadingPlaceholder
+                        : tf(t.inbox.replyPlaceholder, {
+                            name: activeCustomer.displayName,
+                            bot: activeBot?.name || activeCustomer.platform,
+                          })
                     }
                     className="flex-1 min-w-0 w-full resize-none rounded-lg border border-white/10 bg-[#0B0608] px-3.5 py-2.5 text-sm text-[#FAF7F2] placeholder-[#7D6C67] focus:border-[#D4AF37] focus:outline-none disabled:opacity-50"
                   />
@@ -991,7 +1020,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({ initialCustomerId }) => {
                     className="inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2.5 text-sm font-semibold text-white hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     <Send className="w-4 h-4" />
-                    <span>{sending ? 'Sending' : 'Send'}</span>
+                    <span>{sending ? t.inbox.sending : t.inbox.send}</span>
                   </button>
                 </div>
               </div>

@@ -12,7 +12,9 @@ import {
   Lock,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useLanguage } from '../context/LanguageContext';
 import { authFetch, parseApiJson } from '../lib/apiClient';
+import type { Translations } from '../i18n/types';
 import type {
   FlowEdge,
   FlowNode,
@@ -21,41 +23,29 @@ import type {
   Platform,
 } from '../types';
 
-const NODE_PALETTE: Array<{ type: FlowNodeType; label: string; color: string }> = [
-  { type: 'start', label: 'Start', color: 'border-emerald-500/50 bg-emerald-950/40' },
-  { type: 'keyword_trigger', label: 'Keyword Trigger', color: 'border-amber-500/50 bg-amber-950/40' },
-  { type: 'send_message', label: 'Send Message', color: 'border-[#D4AF37]/60 bg-[#7F1D1D]/40' },
-  { type: 'send_image', label: 'Send Image', color: 'border-rose-500/50 bg-rose-950/40' },
-  { type: 'send_audio', label: 'Send Audio', color: 'border-orange-500/50 bg-orange-950/40' },
-  { type: 'delay', label: 'Delay', color: 'border-sky-500/50 bg-sky-950/40' },
-  { type: 'condition', label: 'Condition', color: 'border-yellow-500/50 bg-yellow-950/40' },
-  { type: 'customer_reply', label: 'Customer Reply', color: 'border-purple-500/50 bg-purple-950/40' },
-  { type: 'end', label: 'End', color: 'border-white/30 bg-white/5' },
-];
-
-function createDefaultFlow(ownerUid: string): FlowRecord {
+function createDefaultFlow(ownerUid: string, flowT: Translations['flows']): FlowRecord {
   const startId = `node_start_${Date.now()}`;
   const msgId = `node_msg_${Date.now() + 1}`;
   const endId = `node_end_${Date.now() + 2}`;
   return {
     id: `flow_${Date.now().toString(36)}`,
     ownerUid,
-    name: 'Welcome Auto-Reply Flow',
+    name: flowT.defaultFlowName,
     botId: 'all',
     platform: 'all',
     isActive: false,
     triggerKeywords: ['hello', 'hi'],
     nodes: [
-      { id: startId, type: 'start', label: 'Start', x: 60, y: 120, config: {} },
+      { id: startId, type: 'start', label: flowT.nodeStart, x: 60, y: 120, config: {} },
       {
         id: msgId,
         type: 'send_message',
-        label: 'Send Welcome Reply',
+        label: flowT.defaultNodeSendLabel,
         x: 300,
         y: 120,
-        config: { text: 'Welcome! How can our support team assist you today?' },
+        config: { text: flowT.defaultNodeSendText },
       },
-      { id: endId, type: 'end', label: 'End', x: 560, y: 120, config: {} },
+      { id: endId, type: 'end', label: flowT.nodeEnd, x: 560, y: 120, config: {} },
     ],
     edges: [
       { id: `e_${Date.now()}_1`, sourceId: startId, targetId: msgId, branch: 'default' },
@@ -67,6 +57,7 @@ function createDefaultFlow(ownerUid: string): FlowRecord {
 }
 
 export const FlowBuilderPage: React.FC = () => {
+  const { t, tf } = useLanguage();
   const {
     workspaceUid,
     bots,
@@ -77,6 +68,28 @@ export const FlowBuilderPage: React.FC = () => {
     toggleFlowActive,
     deleteFlow,
   } = useStore();
+
+  const nodePalette = useMemo<Array<{ type: FlowNodeType; label: string; color: string }>>(
+    () => [
+      { type: 'start', label: t.flows.nodeStart, color: 'border-emerald-500/50 bg-emerald-950/40' },
+      { type: 'keyword_trigger', label: t.flows.nodeKeywordTrigger, color: 'border-amber-500/50 bg-amber-950/40' },
+      { type: 'send_message', label: t.flows.nodeSendMessage, color: 'border-[#D4AF37]/60 bg-[#7F1D1D]/40' },
+      { type: 'send_image', label: t.flows.nodeSendImage, color: 'border-rose-500/50 bg-rose-950/40' },
+      { type: 'send_audio', label: t.flows.nodeSendAudio, color: 'border-orange-500/50 bg-orange-950/40' },
+      { type: 'delay', label: t.flows.nodeDelay, color: 'border-sky-500/50 bg-sky-950/40' },
+      { type: 'condition', label: t.flows.nodeCondition, color: 'border-yellow-500/50 bg-yellow-950/40' },
+      { type: 'customer_reply', label: t.flows.nodeCustomerReply, color: 'border-purple-500/50 bg-purple-950/40' },
+      { type: 'end', label: t.flows.nodeEnd, color: 'border-white/30 bg-white/5' },
+    ],
+    [t]
+  );
+
+  const subscriptionLockReason =
+    subscriptionStatus.reasonCode === 'pending_activation'
+      ? t.subscription.pendingActivationReason
+      : subscriptionStatus.reasonCode === 'expired'
+      ? t.subscription.expiredReason
+      : subscriptionStatus.reason;
 
   const [draft, setDraft] = useState<FlowRecord | null>(null);
   const [isNewDraft, setIsNewDraft] = useState(false);
@@ -118,7 +131,7 @@ export const FlowBuilderPage: React.FC = () => {
   };
 
   const handleNewFlow = () => {
-    const f = createDefaultFlow(workspaceUid);
+    const f = createDefaultFlow(workspaceUid, t.flows);
     setDraft(f);
     setIsNewDraft(true);
     setSelectedNodeId(f.nodes[0].id);
@@ -145,7 +158,7 @@ export const FlowBuilderPage: React.FC = () => {
   };
 
   const handleAddNode = (type: FlowNodeType) => {
-    const meta = NODE_PALETTE.find((n) => n.type === type)!;
+    const meta = nodePalette.find((n) => n.type === type)!;
     updateDraft((f) => {
       const idx = f.nodes.length;
       const newNode: FlowNode = {
@@ -218,11 +231,11 @@ export const FlowBuilderPage: React.FC = () => {
       await saveFlow(toSave, isNewDraft);
       setIsNewDraft(false);
       setDraft(toSave);
-      setStatusMsg({ type: 'ok', text: `Flow "${toSave.name}" saved & synced.` });
+      setStatusMsg({ type: 'ok', text: tf(t.flows.flowSavedSynced, { name: toSave.name }) });
     } catch (err) {
       setStatusMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to save flow',
+        text: err instanceof Error ? err.message : t.common.error,
       });
     } finally {
       setSaving(false);
@@ -232,7 +245,7 @@ export const FlowBuilderPage: React.FC = () => {
   const handleTestFlow = async () => {
     if (!activeFlow) return;
     if (testLive && !subscriptionStatus.active) {
-      setStatusMsg({ type: 'err', text: subscriptionStatus.reason });
+      setStatusMsg({ type: 'err', text: subscriptionLockReason });
       return;
     }
     setTestTrace([]);
@@ -256,19 +269,19 @@ export const FlowBuilderPage: React.FC = () => {
         error?: string;
       }>(res);
       if (!res.ok || !json.ok) {
-        throw new Error(json.error || 'Flow test failed');
+        throw new Error(json.error || t.common.error);
       }
       setTestTrace(json.steps || []);
       if (!json.executed) {
         setStatusMsg({
           type: 'err',
-          text: 'No trigger node matched the test input text.',
+          text: t.flows.noMatchMsg,
         });
       }
     } catch (err) {
       setStatusMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Flow test failed',
+        text: err instanceof Error ? err.message : t.common.error,
       });
     }
   };
@@ -287,14 +300,14 @@ export const FlowBuilderPage: React.FC = () => {
             className="rounded-lg border border-white/10 bg-[#0B0608] px-3 py-2 text-xs text-white focus:border-[#D4AF37] focus:outline-none"
           >
             {flows.length === 0 && !draft && (
-              <option value="">No flows saved yet</option>
+              <option value="">{t.flows.noFlowsOption}</option>
             )}
             {draft && isNewDraft && (
-              <option value={draft.id}>{draft.name} (Unsaved)</option>
+              <option value={draft.id}>{draft.name} ({t.flows.unsavedTag})</option>
             )}
             {flows.map((f) => (
               <option key={f.id} value={f.id}>
-                {f.name} ({f.isActive ? 'Active' : 'Paused'})
+                {f.name} ({f.isActive ? t.common.active : t.common.paused})
               </option>
             ))}
           </select>
@@ -305,7 +318,7 @@ export const FlowBuilderPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 px-3 py-2 text-xs font-medium text-[#FDE68A] hover:bg-white/5 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            New Flow
+            {t.flows.newFlowBtn}
           </button>
         </div>
 
@@ -322,7 +335,7 @@ export const FlowBuilderPage: React.FC = () => {
                 }`}
               >
                 <Power className="w-3.5 h-3.5" />
-                {activeFlow.isActive ? 'Active' : 'Activate'}
+                {activeFlow.isActive ? t.common.active : t.flows.activateBtn}
               </button>
             )}
 
@@ -333,7 +346,7 @@ export const FlowBuilderPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2 text-xs font-semibold text-white hover:brightness-110 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
-              {saving ? 'Saving...' : 'Save Flow'}
+              {saving ? t.common.saving : t.flows.saveFlowBtn}
             </button>
 
             {!isNewDraft && (
@@ -343,7 +356,7 @@ export const FlowBuilderPage: React.FC = () => {
                   deleteFlow(activeFlow.id);
                   setDraft(null);
                 }}
-                aria-label="Delete flow"
+                aria-label={t.flows.deleteFlowBtn}
                 className="p-2 rounded-lg border border-white/10 text-red-400 hover:bg-red-950/40 cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
@@ -358,10 +371,10 @@ export const FlowBuilderPage: React.FC = () => {
           <Lock className="w-4 h-4 shrink-0 text-red-300 mt-0.5" />
           <div>
             <p className="font-semibold text-[#FDE68A]">
-              Auto-Reply Flows Paused — Subscription Expired / Pending
+              {t.flows.pausedTitle}
             </p>
             <p className="text-red-200/90 mt-0.5 leading-relaxed">
-              {subscriptionStatus.reason} You can still edit and save flows for when your days are renewed.
+              {subscriptionLockReason} {t.flows.pausedDesc}
             </p>
           </div>
         </div>
@@ -388,10 +401,10 @@ export const FlowBuilderPage: React.FC = () => {
         <div className="rounded-2xl border border-dashed border-[#D4AF37]/30 bg-[#140A0D] p-12 text-center space-y-3">
           <GitBranch className="w-10 h-10 text-[#D4AF37]/50 mx-auto" />
           <h3 className="font-display text-base font-semibold text-[#FAF7F2]">
-            Create Your First Automation Flow
+            {t.flows.emptyTitle}
           </h3>
           <p className="text-xs text-[#9C8B86] max-w-md mx-auto">
-            Build real automated conversation flows with Start, Keyword Trigger, Send Message, Image, Audio, Delay, Condition, Customer Reply, and End nodes.
+            {t.flows.emptyDesc}
           </p>
           <button
             type="button"
@@ -399,7 +412,7 @@ export const FlowBuilderPage: React.FC = () => {
             className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-[#991B1B] to-[#D97706] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            Create Flow
+            {t.flows.newFlowBtn}
           </button>
         </div>
       ) : (
@@ -407,7 +420,7 @@ export const FlowBuilderPage: React.FC = () => {
           {/* Left Palette + Flow Settings */}
           <div className="xl:col-span-3 rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-4 space-y-4">
             <div className="space-y-2">
-              <label className="block text-[11px] text-[#9C8B86]">Flow Name</label>
+              <label className="block text-[11px] text-[#9C8B86]">{t.flows.flowNameLabel}</label>
               <input
                 type="text"
                 value={activeFlow.name}
@@ -427,10 +440,10 @@ export const FlowBuilderPage: React.FC = () => {
                   }
                   className="rounded-lg border border-white/10 bg-[#0B0608] px-2 py-1.5 text-xs text-white"
                 >
-                  <option value="all">All Platforms</option>
-                  <option value="viber">Viber Only</option>
-                  <option value="telegram">Telegram Only</option>
-                  <option value="facebook">Facebook Page Only</option>
+                  <option value="all">{t.flows.allPlatformsOption}</option>
+                  <option value="viber">{t.flows.viberOnlyOption}</option>
+                  <option value="telegram">{t.flows.telegramOnlyOption}</option>
+                  <option value="facebook">{t.flows.facebookOnlyOption}</option>
                 </select>
                 <select
                   value={activeFlow.botId}
@@ -439,7 +452,7 @@ export const FlowBuilderPage: React.FC = () => {
                   }
                   className="rounded-lg border border-white/10 bg-[#0B0608] px-2 py-1.5 text-xs text-white"
                 >
-                  <option value="all">All Bots</option>
+                  <option value="all">{t.flows.allBotsOption}</option>
                   {bots.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name}
@@ -450,15 +463,15 @@ export const FlowBuilderPage: React.FC = () => {
               {(activeFlow.platform === 'facebook' ||
                 bots.find((b) => b.id === activeFlow.botId)?.platform === 'facebook') && (
                 <p className="text-[11px] text-amber-200/90 leading-relaxed">
-                  Facebook Pages default to Manual Human Inbox. Enable &ldquo;Allow Auto-Reply Flows&rdquo; on that Page in Channel Settings to trigger this flow automatically.
+                  {t.flows.fbAutoReplyNote}
                 </p>
               )}
             </div>
 
             <div className="border-t border-white/10 pt-3 space-y-2">
-              <p className="text-xs font-semibold text-[#FDE68A]">Add Flow Nodes</p>
+              <p className="text-xs font-semibold text-[#FDE68A]">{t.flows.addNodeTitle}</p>
               <div className="grid grid-cols-1 gap-1.5">
-                {NODE_PALETTE.map((item) => (
+                {nodePalette.map((item) => (
                   <button
                     key={item.type}
                     type="button"
@@ -478,14 +491,14 @@ export const FlowBuilderPage: React.FC = () => {
             {connectSourceId && (
               <div className="sticky top-2 left-2 z-20 mx-3 mt-2 rounded-lg border border-[#FDE68A]/50 bg-[#7F1D1D] px-3 py-1.5 text-xs text-white flex items-center justify-between">
                 <span>
-                  Click a target node to connect ({connectBranch} branch)
+                  {tf(t.flows.connectBranchBanner, { branch: connectBranch })}
                 </span>
                 <button
                   type="button"
                   onClick={() => setConnectSourceId(null)}
                   className="underline cursor-pointer"
                 >
-                  Cancel
+                  {t.common.cancel}
                 </button>
               </div>
             )}
@@ -551,7 +564,7 @@ export const FlowBuilderPage: React.FC = () => {
 
               {/* Draggable Nodes */}
               {activeFlow.nodes.map((node) => {
-                const palette = NODE_PALETTE.find((p) => p.type === node.type);
+                const palette = nodePalette.find((p) => p.type === node.type);
                 const isSelected = node.id === selectedNodeId;
                 return (
                   <div
@@ -571,8 +584,8 @@ export const FlowBuilderPage: React.FC = () => {
                     } ${isSelected ? 'ring-2 ring-[#FDE68A]' : ''}`}
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[10px] uppercase tracking-wider text-[#FDE68A]/80">
-                        {node.type.replace('_', ' ')}
+                      <span className="text-[10px] uppercase tracking-wider text-[#FDE68A]/80 truncate">
+                        {palette?.label || node.type.replace('_', ' ')}
                       </span>
                       <button
                         type="button"
@@ -581,7 +594,7 @@ export const FlowBuilderPage: React.FC = () => {
                           setConnectSourceId(node.id);
                           setConnectBranch('default');
                         }}
-                        title="Connect to another node"
+                        title={t.flows.connectNodeTooltip}
                         className="text-[#D4AF37] hover:text-white cursor-pointer"
                       >
                         <Link2 className="w-3 h-3" />
@@ -597,7 +610,7 @@ export const FlowBuilderPage: React.FC = () => {
                     )}
                     {node.config.keyword && (
                       <p className="text-[10px] text-[#FDE68A] truncate mt-0.5">
-                        Key: {node.config.keyword}
+                        {t.flows.nodeKeywordField}: {node.config.keyword}
                       </p>
                     )}
                   </div>
@@ -610,24 +623,24 @@ export const FlowBuilderPage: React.FC = () => {
           <div className="xl:col-span-3 space-y-4">
             <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                <h3 className="text-xs font-semibold text-[#FDE68A]">Node Inspector</h3>
+                <h3 className="text-xs font-semibold text-[#FDE68A]">{t.flows.nodeInspectorTitle}</h3>
                 {selectedNode && (
                   <button
                     type="button"
                     onClick={() => handleDeleteNode(selectedNode.id)}
                     className="text-red-400 hover:text-red-300 text-xs cursor-pointer"
                   >
-                    Delete Node
+                    {t.flows.deleteNodeBtn}
                   </button>
                 )}
               </div>
 
               {!selectedNode ? (
-                <p className="text-xs text-[#9C8B86]">Click a node on the canvas to edit.</p>
+                <p className="text-xs text-[#9C8B86]">{t.flows.clickNodeToEdit}</p>
               ) : (
                 <div className="space-y-3 text-xs">
                   <div>
-                    <label className="block text-[#9C8B86] mb-1">Label</label>
+                    <label className="block text-[#9C8B86] mb-1">{t.flows.nodeLabelField}</label>
                     <input
                       type="text"
                       value={selectedNode.label}
@@ -647,7 +660,7 @@ export const FlowBuilderPage: React.FC = () => {
                     selectedNode.type === 'send_image' ||
                     selectedNode.type === 'send_audio') && (
                     <div>
-                      <label className="block text-[#9C8B86] mb-1">Message / Caption</label>
+                      <label className="block text-[#9C8B86] mb-1">{t.flows.nodeMsgCaptionField}</label>
                       <textarea
                         rows={3}
                         value={selectedNode.config.text || ''}
@@ -669,7 +682,7 @@ export const FlowBuilderPage: React.FC = () => {
                   {(selectedNode.type === 'send_image' ||
                     selectedNode.type === 'send_audio') && (
                     <div>
-                      <label className="block text-[#9C8B86] mb-1">Media HTTPS URL</label>
+                      <label className="block text-[#9C8B86] mb-1">{t.flows.nodeMediaUrlLabel}</label>
                       <input
                         type="url"
                         value={selectedNode.config.mediaUrl || ''}
@@ -691,7 +704,7 @@ export const FlowBuilderPage: React.FC = () => {
 
                   {selectedNode.type === 'delay' && (
                     <div>
-                      <label className="block text-[#9C8B86] mb-1">Delay (seconds, max 15)</label>
+                      <label className="block text-[#9C8B86] mb-1">{t.flows.nodeDelaySecField}</label>
                       <input
                         type="number"
                         min={1}
@@ -718,7 +731,7 @@ export const FlowBuilderPage: React.FC = () => {
                   {selectedNode.type === 'keyword_trigger' && (
                     <>
                       <div>
-                        <label className="block text-[#9C8B86] mb-1">Keyword</label>
+                        <label className="block text-[#9C8B86] mb-1">{t.flows.nodeKeywordField}</label>
                         <input
                           type="text"
                           value={selectedNode.config.keyword || ''}
@@ -736,7 +749,7 @@ export const FlowBuilderPage: React.FC = () => {
                         />
                       </div>
                       <div>
-                        <label className="block text-[#9C8B86] mb-1">Match Mode</label>
+                        <label className="block text-[#9C8B86] mb-1">{t.flows.nodeMatchModeField}</label>
                         <select
                           value={selectedNode.config.matchMode || 'contains'}
                           onChange={(e) =>
@@ -757,9 +770,9 @@ export const FlowBuilderPage: React.FC = () => {
                           }
                           className="w-full rounded border border-white/10 bg-[#0B0608] px-2.5 py-1.5 text-white"
                         >
-                          <option value="contains">Contains</option>
-                          <option value="exact">Exact Match</option>
-                          <option value="starts_with">Starts With</option>
+                          <option value="contains">{t.flows.matchContains}</option>
+                          <option value="exact">{t.flows.matchExact}</option>
+                          <option value="starts_with">{t.flows.matchStartsWith}</option>
                         </select>
                       </div>
                     </>
@@ -767,7 +780,7 @@ export const FlowBuilderPage: React.FC = () => {
 
                   {selectedNode.type === 'condition' && (
                     <div className="space-y-2">
-                      <label className="block text-[#9C8B86]">Condition Value (Contains)</label>
+                      <label className="block text-[#9C8B86]">{t.flows.nodeConditionValField}</label>
                       <input
                         type="text"
                         value={selectedNode.config.conditionValue || ''}
@@ -795,7 +808,7 @@ export const FlowBuilderPage: React.FC = () => {
                           }}
                           className="flex-1 rounded border border-emerald-500/40 py-1 text-[11px] text-emerald-300 cursor-pointer"
                         >
-                          Link TRUE
+                          {t.flows.linkTrueBtn}
                         </button>
                         <button
                           type="button"
@@ -805,7 +818,7 @@ export const FlowBuilderPage: React.FC = () => {
                           }}
                           className="flex-1 rounded border border-red-500/40 py-1 text-[11px] text-red-300 cursor-pointer"
                         >
-                          Link FALSE
+                          {t.flows.linkFalseBtn}
                         </button>
                       </div>
                     </div>
@@ -813,7 +826,7 @@ export const FlowBuilderPage: React.FC = () => {
 
                   {/* Outgoing Connections List */}
                   <div className="border-t border-white/10 pt-2 space-y-1">
-                    <p className="text-[11px] text-[#9C8B86]">Outgoing Links</p>
+                    <p className="text-[11px] text-[#9C8B86]">{t.flows.outgoingLinksTitle}</p>
                     {activeFlow.edges
                       .filter((e) => e.sourceId === selectedNode.id)
                       .map((edge) => {
@@ -848,12 +861,12 @@ export const FlowBuilderPage: React.FC = () => {
 
             {/* Flow Tester */}
             <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#140A0D] p-4 space-y-3 text-xs">
-              <h3 className="font-semibold text-[#FDE68A]">Test Flow</h3>
+              <h3 className="font-semibold text-[#FDE68A]">{t.flows.testFlowTitle}</h3>
               <input
                 type="text"
                 value={testInput}
                 onChange={(e) => setTestInput(e.target.value)}
-                placeholder="Sample incoming customer message..."
+                placeholder={t.flows.testInputPlaceholder}
                 className="w-full rounded border border-white/10 bg-[#0B0608] px-2.5 py-1.5 text-white"
               />
               {customers.length > 0 && (
@@ -874,8 +887,8 @@ export const FlowBuilderPage: React.FC = () => {
                     />
                     <span>
                       {subscriptionStatus.active
-                        ? 'Send real test message to customer'
-                        : 'Live test send disabled (Expired)'}
+                        ? t.flows.sendLiveTestLabel
+                        : t.flows.liveTestDisabledLabel}
                     </span>
                   </label>
                   {subscriptionStatus.active && testLive && (
@@ -884,7 +897,7 @@ export const FlowBuilderPage: React.FC = () => {
                       onChange={(e) => setTestCustomerId(e.target.value)}
                       className="w-full rounded border border-white/10 bg-[#0B0608] px-2 py-1.5 text-white"
                     >
-                      <option value="">Select real customer...</option>
+                      <option value="">{t.flows.selectRealCustomerPlaceholder}</option>
                       {customers.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.displayName} ({c.platform})
@@ -900,7 +913,7 @@ export const FlowBuilderPage: React.FC = () => {
                 className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#D4AF37]/40 py-2 font-semibold text-[#FDE68A] hover:bg-white/5 cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5" />
-                Run Flow Test
+                {t.flows.runTestBtn}
               </button>
 
               {testTrace.length > 0 && (
